@@ -1,0 +1,91 @@
+---
+title: 2026 年 11 月 Personal Agent Protocol 观察
+owner: Prompthon IO
+updated: 2026-12-02
+time_scope: 2026-10 to 2026-11
+status: draft
+---
+
+import SupportCTA from "/snippets/support-cta-zh-Hans.mdx";
+
+<SupportCTA />
+
+## 摘要
+
+从 2026 年 10 月 6 日到 11 月 14 日，Sierra 和 Meta 把 Personal Agent
+Protocol（“Poppy”）从发布公告推进到了已发布的 1.0 规范。Poppy 是一个采用
+Apache-2.0 许可的开放标准，规定个人智能体如何代表用户登录某家企业、浏览其网站、调用其
+API，或与该企业自己的智能体对话。
+
+对手册读者来说，实用的结论是：“智能体与企业交互”正在成为一个独立的互操作层。它与
+MCP（智能体到工具）和 A2A（智能体到智能体）并列，而不是取代二者中的任何一个。本笔记覆盖从发布公告到
+1.0 发布的这段时间。截至 2026-12-02，草案 1.1 仍在进行中。
+
+## 为什么这很重要
+
+如今，代表用户操作账户的消费级智能体通常只有两种做法：要么像用户本人一样操作网站，要么向用户索要密码。这两种方式都会模糊“谁在操作、被允许做什么”。Poppy
+1.0 把四条边界明确了下来：
+
+- **发现。** 企业发布 `/.well-known/poppy.json`，告诉智能体它支持哪些渠道：网站、API（OpenAPI
+  或远程 MCP），或企业自己的智能体（支持对话和转交给人工）。
+- **智能体身份。** 智能体用一个由自身密钥支撑的 HTTPS `client_id` 标识自己，并在每个请求中用
+  `Poppy-Session` 头签名。由智能体代填用户凭据的方式（“Mediated Sign-In”）只作为过渡性扩展保留，计划于
+  2027 年 3 月 17 日退役。
+- **账户访问。** 登录后的访问使用标准 OAuth，权限范围（scope）由企业自行定义，例如订单读取与订单写入。scope
+  提示会标明某个操作是否可逆，以及是否涉及个人数据。读写之分并不是固定等级，而是取决于用户批准了哪些 scope。
+- **企业控制。** 企业决定开放哪些渠道、提供哪些 scope，以及是否允许登录。企业也能看到何时有智能体在代表客户操作。
+
+这条观察与以下长期有效的手册主题相连：
+
+- [协议与互操作性](/zh-Hans/systems/protocols-and-interoperability)，因为 Poppy 把
+  MCP 和 OpenAPI 当作自己的 API 层来复用，而不是与之竞争
+- [2026 年 4 月互操作性观察](/zh-Hans/radar/2026-04-interoperability-watch)，因为个人智能体到企业的访问，是与那里追踪的
+  A2A、A2UI、MCP 分层不同的另一层
+- [2026 年 6 月 Agentic Resource Discovery 观察](/zh-Hans/radar/2026-06-agentic-resource-discovery-watch)，因为
+  `poppy.json` 是又一个“先发现、再执行”的表面
+- [2026 年 5 月智能体购物助手观察](/zh-Hans/radar/2026-05-agentic-shopping-assistant-watch)，因为
+  Poppy 从企业一侧切入同样的购物流程
+- [2026 年 4 月本地智能体观察](/zh-Hans/radar/2026-04-local-agent-watch)，因为 1.0
+  的身份和浏览器规则不太适合没有后端的本地智能体
+
+## 证据与来源
+
+- [Introducing Personal Agent Protocol](https://sierra.ai/blog/introducing-personal-agent-protocol)：
+  Sierra 于 2026 年 10 月 6 日发布的公告，称 Meta 与 Sierra 正在与 Genesys、Shopify、Stripe、Walmart
+  等合作伙伴共同制定该标准。
+- [Sharing a draft of Personal Agent Protocol](https://sierra.ai/blog/poppy)：
+  Sierra 于 2026 年 10 月 9 日发布的后续文章，公开了草案并增加了更多设计合作伙伴。
+- [Personal Agent Protocol changelog](https://personalagentprotocol.org/docs/changelog)：
+  记录 0.4 于 11 月 10 日作为候选版本发布，1.0 于 11 月 14 日发布，草案 1.1 仍在进行中。
+- [Personal Agent Protocol 1.0 specification](https://personalagentprotocol.org/docs/1.0/spec)：
+  定义了发现、Direct 与 Device Sign-In、签名会话、三种企业渠道以及扩展机制。
+- [personal-agent-protocol/personal-agent-protocol](https://github.com/personal-agent-protocol/personal-agent-protocol)：
+  公开的规范源码。其中包含面向企业的实现工具包（JSON Schema 和校验器），而不是参考智能体或参考服务器。
+- [Coracle issue #19](https://github.com/mshafir/coracle/issues/19)：一位构建者在 2026 年
+  11 月 25 日做的评估，决定在产品 v1 中暂不采用 Poppy，理由是公开身份要求、浏览器规则和项目成熟度。
+
+## 值得关注的信号
+
+- Sierra 是否会发布它在 10 月承诺的参考实现。截至 2026-12-02，公开的只有企业侧工具包。
+- 治理是否会转移到中立机构。目前既没有基金会，也没有署名的编辑。Linux Foundation 下的 Agentic AI
+  Foundation 已经托管了 MCP 和 A2A。
+- 支付如何落定。结账目前通过 UCP 扩展完成，带签名的支出授权（spending mandate）还只在路线图上。
+- 推送通知、附件和身份提供方登录（规范中均尚未启动）能否进入 1.x 版本。
+- 自托管和本地智能体能否获得受支持的路径。1.0 要求公开的 HTTPS 身份，以及由智能体控制的浏览器，而不是用户自己的浏览器。
+- 合作伙伴的域名上是否出现真实可用的 `poppy.json` 文件。这会是比合作伙伴名单（厂商自述）更有力的采用证据。
+
+## 编辑观点
+
+目前它属于 `radar/`，因为这份规范从发布公告到 1.0 只用了大约五周，而治理、支付和参考实现都还悬而未决。
+
+更持久的手册经验要窄得多。当智能体代表某个人与企业打交道时，审查者应当分别回答三个问题：
+
+1. 智能体如何发现企业支持什么
+2. 智能体如何证明自己的身份，并与它所代表的人区分开
+3. 用户批准了哪些 scope，其中哪些是不可逆的
+
+即使 Poppy 本身最终没有成为胜出的标准，这个框架依然成立。
+
+## 更新记录
+
+- 2026-12-02：新增一则关于 Personal Agent Protocol 的雷达笔记，覆盖从 10 月发布公告到 11 月 1.0 规范的这段时间。

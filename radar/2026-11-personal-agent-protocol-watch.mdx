@@ -1,0 +1,127 @@
+---
+title: November 2026 Personal Agent Protocol Watch
+owner: Prompthon IO
+updated: 2026-12-02
+time_scope: 2026-10 to 2026-11
+status: draft
+---
+
+import SupportCTA from "/snippets/support-cta.mdx";
+
+<SupportCTA />
+
+## Summary
+
+Between October 6 and November 14, 2026, Sierra and Meta took the Personal
+Agent Protocol ("Poppy") from announcement to a published 1.0 specification.
+Poppy is an Apache-2.0 open standard for how a person's own agent signs in to,
+browses, calls the APIs of, or talks to the agent of a business on that
+person's behalf.
+
+For handbook readers, the useful takeaway is that "agent talks to a business"
+is becoming its own interoperability layer. It sits beside MCP (agent to tool)
+and A2A (agent to agent) rather than replacing either one. This note covers the
+period from the announcement through the 1.0 release. Draft 1.1 was still in
+progress as of 2026-12-02.
+
+## Why It Matters
+
+Today, a consumer agent that acts on a person's account usually does one of
+two things: it drives a website as if it were the person, or it asks the
+person for their password. Both approaches blur who is acting and what they
+are allowed to do. Poppy 1.0 makes four boundaries explicit:
+
+- **Discovery.** A company publishes `/.well-known/poppy.json`. That file tells
+  an agent which channels the company supports: its website, its APIs
+  (OpenAPI or remote MCP), or its own agent, which supports conversations and
+  handoff to a person.
+- **Agent identity.** An agent identifies itself with an HTTPS `client_id`
+  backed by its own keys and signs every request with a `Poppy-Session`
+  header. Typing in the user's credentials ("Mediated Sign-In") survives only
+  as a transitional extension, with a planned retirement date of March 17,
+  2027.
+- **Account access.** Signed-in access uses standard OAuth with
+  company-defined scopes, such as order read versus order write. Scope hints
+  mark whether an action is reversible or irreversible, and whether it touches
+  personal data. Read versus write is not a fixed tier: it follows from the
+  scopes the user approves.
+- **Company control.** The company decides which channels exist, which scopes
+  it offers, and whether sign-in is allowed at all. It can also see when an
+  agent is acting for a customer.
+
+This note connects to these durable handbook topics:
+
+- [protocols and interoperability](/systems/protocols-and-interoperability),
+  because Poppy reuses MCP and OpenAPI as its API layer instead of competing
+  with them
+- [April 2026 Interoperability Watch](/radar/2026-04-interoperability-watch),
+  because personal-agent-to-business access is a separate layer from the
+  A2A, A2UI, and MCP split tracked there
+- [June 2026 Agentic Resource Discovery Watch](/radar/2026-06-agentic-resource-discovery-watch),
+  because `poppy.json` is another discovery-before-execution surface
+- [May 2026 Agentic Shopping Assistant Watch](/radar/2026-05-agentic-shopping-assistant-watch),
+  because Poppy approaches the same shopping flows from the business side
+- [April 2026 Local Agent Watch](/radar/2026-04-local-agent-watch), because
+  1.0's identity and browser rules are a poor fit for local agents that have
+  no backend
+
+## Evidence And Sources
+
+- [Introducing Personal Agent Protocol](https://sierra.ai/blog/introducing-personal-agent-protocol):
+  Sierra's October 6, 2026 announcement, which says Meta and Sierra are
+  developing the standard with partners including Genesys, Shopify, Stripe,
+  and Walmart.
+- [Sharing a draft of Personal Agent Protocol](https://sierra.ai/blog/poppy):
+  Sierra's October 9, 2026 follow-up, which shares the draft and adds more
+  design partners.
+- [Personal Agent Protocol changelog](https://personalagentprotocol.org/docs/changelog):
+  records 0.4 as the release candidate on November 10, 1.0 as published on
+  November 14, and draft 1.1 as in progress.
+- [Personal Agent Protocol 1.0 specification](https://personalagentprotocol.org/docs/1.0/spec):
+  defines discovery, Direct and Device Sign-In, signed sessions, the three
+  company channels, and extensions.
+- [personal-agent-protocol/personal-agent-protocol](https://github.com/personal-agent-protocol/personal-agent-protocol):
+  the public spec source. It includes an implementation kit for companies
+  (JSON Schemas and a validator), not a reference agent or server.
+- [Coracle issue #19](https://github.com/mshafir/coracle/issues/19): a
+  November 25, 2026 builder assessment that leaves Poppy out of a v1 product.
+  It cites the public-identity requirement, the browser rules, and the
+  project's maturity as reasons.
+
+## Signals To Watch
+
+- Whether Sierra publishes the reference implementation it promised in October.
+  As of 2026-12-02, only the company-side kit was public.
+- Whether governance moves to a neutral body. Today there is no foundation and
+  no named editors. The Linux Foundation's Agentic AI Foundation already hosts
+  MCP and A2A.
+- How payments settle. Checkout currently runs through a UCP extension, and
+  signed spending mandates are only on the roadmap.
+- Whether push notifications, attachments, and identity-provider sign-in,
+  none of which the spec has started, reach a 1.x release.
+- Whether self-hosted and local agents get a supported path. Version 1.0
+  expects a public HTTPS identity and an agent-controlled browser, not the
+  user's own browser.
+- Whether live `poppy.json` files appear on partner domains. That would be
+  stronger evidence of adoption than the partner lists, which are vendor
+  statements.
+
+## Editorial Take
+
+This belongs in `radar/` for now because the spec moved from announcement to
+1.0 in about five weeks, and its governance, payments, and reference
+implementation are still open.
+
+The durable handbook lesson is narrower. When an agent acts for a person at a
+business, reviewers should ask three separate questions:
+
+1. how the agent discovers what the business supports
+2. how the agent proves who it is, apart from the person it acts for
+3. which scopes the person approved, and which of them are irreversible
+
+That framing holds even if Poppy itself does not become the winning standard.
+
+## Update Log
+
+- 2026-12-02: Added a radar note on the Personal Agent Protocol, from the
+  October announcement through the November 1.0 specification.
