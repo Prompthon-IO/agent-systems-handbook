@@ -71,9 +71,9 @@ MCP。结账通过 Universal Commerce Protocol（UCP）扩展完成，而不是�
 
 | 企业 scope | 变更类型 | 涉及个人数据 | 示例操作 |
 | --- | --- | --- | --- |
-| `orders:read` | none（不改变） | 是 | 查看订单历史和配送状态 |
-| `addresses` | reversible（可撤销） | 是 | 修改已保存的收货地址 |
-| `orders:write` | irreversible（不可撤销） | 是 | 取消订单 |
+| `orders:read` | `none`（不改变） | 是 | 查看订单历史和配送状态 |
+| `addresses` | `reversible`（可撤销） | 是 | 修改已保存的收货地址 |
+| `orders:write` | `irreversible`（不可撤销） | 是 | 取消订单 |
 
 1. **未登录，未授予任何权限。** 购物者让智能体查询某件夹克是否有货。智能体可以像普通未登录访客一样浏览网站、只带会话头调用网店的
    API（如果网店允许），或向网店的智能体询问一般性问题。未登录访问不需要 OAuth 服务器。
