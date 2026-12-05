@@ -16,6 +16,9 @@
 
 ## 当前笔记
 
+- [2026 年 11 月 Personal Agent Protocol 观察](./2026-11-personal-agent-protocol-watch.mdx):
+  一则当前信号，聚焦个人智能体到企业的访问：`poppy.json` 发现、带签名的智能体身份、基于 scope 的
+  OAuth 账户访问，以及已发布的 1.0 规范与尚未确定的治理之间的差距。
 - [2026 年 6 月智能体运行时计费观察](./2026-06-agent-runtime-billing-watch.mdx):
   一则当前信号，聚焦如何把本地 SDK 编排、托管运行时计量，以及智能体产品的权威计费表面区分开来。
 - [2026 年 6 月 Agentic Resource Discovery 观察](./2026-06-agentic-resource-discovery-watch.mdx):
