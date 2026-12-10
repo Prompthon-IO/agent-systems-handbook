@@ -1,7 +1,7 @@
 ---
 title: Agent Platforms And Low-Code Builders
 owner: Prompthon IO
-updated: 2026-06-24
+updated: 2026-12-10
 depth: intermediate
 region_tags:
   - global
@@ -26,6 +26,8 @@ external_readings:
     url: https://docs.aws.amazon.com/bedrock/latest/userguide/agents.html
   - title: Amazon CEO Andy Jassy on why customers are choosing AWS for AI
     url: https://www.aboutamazon.com/news/company-news/amazon-ceo-andy-jassy-aws-ai-q1-2026-earnings
+  - title: Floo MCP server
+    url: https://getfloo.com/docs/guides/mcp
 status: draft
 ---
 
@@ -52,7 +54,7 @@ workspace-native, and managed-runtime surfaces become attractive.
 
 ## Mental Model
 
-The current platform market points to eight useful anchors:
+The current platform market points to nine useful anchors:
 
 - `Coze`: builder-first experience for quick assembly, plugins, and publishing
 - `Dify`: application platform for orchestration, plugins, knowledge, and
@@ -70,6 +72,9 @@ The current platform market points to eight useful anchors:
   instructions and skills
 - `Bedrock Managed Agents`: AWS-managed agent runtime for OpenAI-powered agents
   that need cloud governance, service proximity, and managed operations
+- `Floo`: agent-native deployment platform where an agent builds and runs
+  production web apps through MCP and API, with hosting, managed Postgres,
+  auth, scheduled jobs, storage, and sandboxes
 
 These are different choices, not direct substitutes.
 
@@ -79,6 +84,8 @@ These are different choices, not direct substitutes.
   ownership and governance
 - application platforms optimize broader product and deployment control
 - automation platforms optimize integration into existing business processes
+- agent-native deployment platforms optimize letting the agent ship and
+  operate the resulting app, not just generate it
 
 ## Architecture Diagram
 
@@ -90,12 +97,14 @@ flowchart LR
   Choice --> Builder["Builder-first"]
   Choice --> App["Application platform"]
   Choice --> Automation["Automation-first"]
+  Choice --> AgentNative["Agent-native deployment"]
   Workspace --> OpenAI["Workspace agents / Agent Builder"]
   Managed --> Gemini["Gemini Managed Agents"]
   Managed --> Bedrock["Bedrock Managed Agents"]
   Builder --> Coze["Coze-style"]
   App --> Dify["Dify / Copilot Studio style"]
   Automation --> N8N["n8n-style"]
+  AgentNative --> Floo["Floo"]
 ```
 
 ## Tool Landscape
@@ -125,6 +134,11 @@ flowchart LR
   where orchestration, deployment control, and extensibility matter together.
 - n8n still represents the automation-first pattern where the agent is one step
   inside an operational pipeline rather than the whole product surface.
+- Floo represents an agent-native deployment pattern: the agent connects to a
+  remote MCP server at `https://api.getfloo.com/mcp` (OAuth or a Bearer API
+  key) and uses its tools to deploy and run production web apps with managed
+  Postgres, auth, scheduled jobs, and storage, plus isolated sandboxes for
+  code execution.
 
 ### China-linked coverage
 
@@ -147,6 +161,9 @@ flowchart LR
   prototype, orchestration, and a deployable product surface.
 - Choose automation-first platforms when the agent must live inside an existing
   operational pipeline such as email, CRM, or internal ops tooling.
+- Choose an agent-native deployment platform such as Floo when the agent's
+  output should be a running production app with its database, sign-in, jobs,
+  and storage, managed through MCP or API rather than assembled by hand.
 - Choose a broader enterprise platform such as Copilot Studio when the in-suite
   builder becomes too limited for audience scope, workflow depth, or
   integrations.
@@ -197,6 +214,7 @@ Useful defaults:
 
 ## Update Log
 
+- 2026-12-10: Added Floo as an agent-native deployment platform anchor.
 - 2026-06-24: Added Gemini Interactions API and Managed Agents as an API-first
   managed platform signal in the 2026 comparison.
 - 2026-05-01: Added Bedrock Managed Agents as a cloud-managed enterprise agent
