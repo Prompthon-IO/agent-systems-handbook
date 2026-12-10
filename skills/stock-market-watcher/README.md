@@ -22,7 +22,7 @@ python3 scripts/stock_watcher.py price --brand "Microsoft"
 
 The command stores completed regular-session closes with session dates and capture times, prints price changes, searches for near-date news candidates, and writes a dated report. Prices are historical closes, not live or after-hours quotes.
 
-In the skill workflow, the agent can search for additional Yahoo Finance articles, verify their content, and add summaries under the relevant moves. Direct CLI runs include source snippets but do not perform that fallback search or generate summaries. See [price-source details](references/yahoo-finance-prices.md) and [news-source details](references/yahoo-finance-news.md).
+The CLI discovers candidate news items and includes their source-provided snippets in the report. When invoked through Codex, the agent can open each article, verify its content, and add substantive two-paragraph summaries under the relevant moves for the user. See [price-source details](references/yahoo-finance-prices.md) and [news-source details](references/yahoo-finance-news.md).
 
 ### Price data source, retrieval, and coverage
 

@@ -20,7 +20,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # Runtime paths are relative to the caller's working directory, not the skill.
 STATE_DIR_NAME = ".state"
+STATE_DIR_FIXTURE = ".state_fixture"
 REPORTS_DIR_NAME = "reports"
+REPORTS_DIR_FIXTURE = "reports_fixture"
 DATABASE_NAME = "stock_market_watcher.db"
 TOP_PRICE_CHANGE_COUNT = 3
 NEWS_DATE_WINDOW_DAYS = 3
@@ -30,6 +32,17 @@ YAHOO_QUERY_HOSTS = (
     "https://query1.finance.yahoo.com",
     "https://query2.finance.yahoo.com",
 )
+
+
+class MultipleMatches(Exception):
+    """Raised when multiple equity candidates match the brand query."""
+    def __init__(self, brand: str, candidates: list):
+        self.brand = brand
+        self.candidates = candidates
+        super().__init__(
+            f"Multiple equity candidates found for {brand!r}; "
+            f"use --confirmed-ticker to specify which one."
+        )
 
 
 # Create the tables used for companies, price snapshots, news, and watched symbols.
@@ -53,6 +66,9 @@ CREATE TABLE IF NOT EXISTS snapshots (
     currency TEXT NOT NULL,
     price_basis TEXT NOT NULL DEFAULT 'unadjusted'
         CHECK (price_basis IN ('split-adjusted', 'unadjusted')),
+    source_name TEXT NOT NULL DEFAULT 'yahoo finance'
+        CHECK (source_name IN ('yahoo finance', 'fixture')),
+    source_url TEXT,
     FOREIGN KEY (company_id) REFERENCES companies(company_id),
     UNIQUE(company_id, exchange_session_date, currency, price_basis)
 );
@@ -79,14 +95,28 @@ CREATE TABLE IF NOT EXISTS watched_symbols (
     UNIQUE(company_id),
     FOREIGN KEY (company_id) REFERENCES companies(company_id)
 );
+
+-- Store historical split events by company to detect splits outside the current fetch window.
+CREATE TABLE IF NOT EXISTS splits (
+    split_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL,
+    split_date TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    UNIQUE(company_id, split_date),
+    FOREIGN KEY (company_id) REFERENCES companies(company_id)
+);
 """
 
 
-def initialize_project(project_root: Path | None = None) -> Path:
-    """Create runtime folders and initialize the SQLite database."""
+def initialize_project(project_root: Path | None = None, fixture_mode: bool = False) -> Path:
+    """Create runtime folders and initialize the SQLite database.
+    
+    When fixture_mode is True, uses separate .state_fixture/ and reports_fixture/ directories
+    to keep tutorial/fixture data isolated from live market data.
+    """
     root = (project_root if project_root is not None else Path.cwd()).resolve()
-    state_dir = root / STATE_DIR_NAME
-    reports_dir = root / REPORTS_DIR_NAME
+    state_dir = root / (STATE_DIR_FIXTURE if fixture_mode else STATE_DIR_NAME)
+    reports_dir = root / (REPORTS_DIR_FIXTURE if fixture_mode else REPORTS_DIR_NAME)
 
     state_dir.mkdir(parents=True, exist_ok=True)
     reports_dir.mkdir(parents=True, exist_ok=True)
@@ -176,6 +206,23 @@ def initialize_project(project_root: Path | None = None) -> Path:
         if "baseline_session_date" not in watch_columns:
             connection.execute("ALTER TABLE watched_symbols ADD COLUMN baseline_session_date TEXT")
 
+        splits_exists = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='splits'"
+        ).fetchone()
+        if not splits_exists:
+            connection.execute(
+                """
+                CREATE TABLE splits (
+                    split_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    company_id INTEGER NOT NULL,
+                    split_date TEXT NOT NULL,
+                    recorded_at TEXT NOT NULL,
+                    UNIQUE(company_id, split_date),
+                    FOREIGN KEY (company_id) REFERENCES companies(company_id)
+                )
+                """
+            )
+
         connection.execute(
             """
             DELETE FROM snapshots
@@ -205,6 +252,11 @@ def add_price_arguments(parser: argparse.ArgumentParser,
         required=True,
         help="company or brand name (or stock ticker)",
         **brand_options,
+    )
+    parser.add_argument(
+        "--confirmed-ticker",
+        default=None,
+        help="ticker explicitly confirmed when multiple matches exist",
     )
     parser.add_argument(
         "--months",
@@ -421,7 +473,11 @@ def fetch_stock_history(brand: str, start_date: date, end_date: date,
         quote = fixture_quote(entry, brand)
         if not quote["observations"]:
             raise ValueError(f"No historical closing prices are available for {ticker}.")
+        # Add source information for fixture data
+        quote["source_name"] = "fixture"
+        quote["source_url"] = None
         return quote
+    
     period1 = int(datetime.combine(start_date, time.min, timezone.utc).timestamp())
     period2 = int(
         datetime.combine(end_date + timedelta(days=1), time.min, timezone.utc).timestamp()
@@ -497,6 +553,8 @@ def fetch_stock_history(brand: str, start_date: date, end_date: date,
         "price_basis": "unadjusted",
         "split_dates": extract_split_dates(results[0]),
         "observations": observations,
+        "source_name": "yahoo finance",
+        "source_url": chart_url,
     }
 
 
@@ -521,6 +579,46 @@ def comparison_is_valid(quote: dict, first: dict, last: dict) -> bool:
     return not any(
         start < date.fromisoformat(split_date) <= end
         for split_date in quote.get("split_dates", [])
+    )
+
+
+def comparison_is_valid_with_history(
+    quote: dict, first: dict, last: dict, ticker: str, database_path: Path
+) -> bool:
+    """Reject comparisons across split events, including historical splits from database."""
+    if quote.get("price_basis") == "split-adjusted":
+        return True
+    
+    start = date.fromisoformat(observation_session_date(first))
+    end = date.fromisoformat(observation_session_date(last))
+    
+    # Check splits in current fetch window
+    split_dates_in_fetch = quote.get("split_dates", [])
+    
+    # Check splits recorded in database
+    database_split_dates = []
+    try:
+        with closing(sqlite3.connect(database_path)) as connection:
+            rows = connection.execute(
+                """
+                SELECT s.split_date
+                FROM splits s
+                JOIN companies c ON s.company_id = c.company_id
+                WHERE c.ticker = ?
+                ORDER BY s.split_date
+                """,
+                (ticker,),
+            ).fetchall()
+            database_split_dates = [row[0] for row in rows]
+    except Exception:
+        pass
+    
+    # Combine both sources and check for splits in the range
+    all_split_dates = list(set(split_dates_in_fetch + database_split_dates))
+    
+    return not any(
+        start < date.fromisoformat(split_date) <= end
+        for split_date in all_split_dates
     )
 
 
@@ -771,8 +869,12 @@ def historical_news_queries(ticker: str, company: str, move_date: date) -> list[
     ]
 
 
-def store_snapshot(quote: dict, database_path: Path) -> int:
-    """Append a quote to the database and return its snapshot ID."""
+def store_snapshot(quote: dict, database_path: Path, source_name: str = "yahoo finance", source_url: str = None) -> int:
+    """Append a quote to the database and return its snapshot ID.
+    
+    source_name: "yahoo finance" for live data or "fixture" for tutorial data
+    source_url: URL to the endpoint for live data, or None for fixtures
+    """
     captured_at = datetime.now(timezone.utc).isoformat()
 
     with closing(sqlite3.connect(database_path)) as connection, connection:
@@ -805,8 +907,9 @@ def store_snapshot(quote: dict, database_path: Path) -> int:
             """
             INSERT INTO snapshots (
                 company_id, captured_at, observed_at,
-                exchange_session_date, price, currency, price_basis
-            ) VALUES (?, ?, ?, ?, ?, ?, 'unadjusted')
+                exchange_session_date, price, currency, price_basis,
+                source_name, source_url
+            ) VALUES (?, ?, ?, ?, ?, ?, 'unadjusted', ?, ?)
             """,
             (
                 company_id,
@@ -815,6 +918,8 @@ def store_snapshot(quote: dict, database_path: Path) -> int:
                 session_date,
                 quote["price"],
                 quote["currency"],
+                source_name,
+                source_url,
             ),
         )
         return cursor.lastrowid
@@ -840,6 +945,36 @@ def store_news_item(
                 article["summary"],
             ),
         )
+
+
+def store_splits(ticker: str, split_dates: list[str], database_path: Path) -> None:
+    """Record historical split dates for a company."""
+    if not split_dates:
+        return
+    
+    captured_at = datetime.now(timezone.utc).isoformat()
+    
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.execute("PRAGMA foreign_keys = ON")
+        company_id = connection.execute(
+            "SELECT company_id FROM companies WHERE ticker = ?",
+            (ticker,),
+        ).fetchone()
+        
+        if not company_id:
+            return
+        
+        company_id = company_id[0]
+        
+        for split_date in split_dates:
+            connection.execute(
+                """
+                INSERT INTO splits (company_id, split_date, recorded_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(company_id, split_date) DO NOTHING
+                """,
+                (company_id, split_date, captured_at),
+            )
 
 
 def add_watched_symbol(quote: dict, confirmed_ticker: str, database_path: Path) -> dict:
@@ -960,6 +1095,13 @@ def write_watch_check_report(report_dir: Path, ticker: str, company: str,
             "- Net change: N/A",
             "- Percentage change: N/A",
         ])
+    elif result.get("older_session"):
+            lines.extend([
+                "- Status: Older session than the baseline",
+                "- Alert: no",
+                "- Net change: N/A",
+                "- Percentage change: N/A",
+            ])
     elif result["percent_change"] is None:
         lines.extend([
             f"- Status: Comparison skipped ({result['reason']})",
@@ -1030,7 +1172,8 @@ def write_report(quote, report_dir, requested_start, requested_end,
     net_change = last["price"] - first["price"] if comparable else None
     percent_change = net_change / first["price"] * 100 if comparable and net_change is not None and first["price"] else None
     split_dates = ", ".join(quote.get("split_dates", []))
-    source = quote.get("source", "Yahoo Finance")
+    source_name = quote.get("source_name", "Yahoo Finance")
+    source_url = quote.get("source_url")
     currency = quote["currency"]
     daily_volatility = calculate_daily_volatility(quote)
 
@@ -1042,13 +1185,20 @@ def write_report(quote, report_dir, requested_start, requested_end,
         f"- Price basis: {basis}",
         "- Price basis note: unadjusted means Yahoo Finance raw closes; split-adjusted means historical closes are aligned for splits.",
         f"- Currency: {currency}",
-        f"- Source: {source} historical daily closing prices",
+    ]
+    
+    if source_url:
+        lines.append(f"- Source: [{source_name}]({source_url}) historical daily closing prices")
+    else:
+        lines.append(f"- Source: {source_name} data")
+    
+    lines.extend([
         "",
         "## Summary Metrics",
         "",
         f"- Starting close ({observation_session_date(first)}): {first['price']:,.{precision}f} {currency}",
         f"- Ending close ({observation_session_date(last)}): {last['price']:,.{precision}f} {currency}",
-    ]
+    ])
     if comparable:
         lines.extend([
             f"- Net change: {net_change:+,.{precision}f} {currency}",
@@ -1129,8 +1279,45 @@ def write_report(quote, report_dir, requested_start, requested_end,
     return report_path
 
 
-def resolve_equity(brand: str) -> dict:
-    """Resolve a brand or ticker through a fixture or Yahoo Finance."""
+def format_equity_candidates(candidates: list) -> None:
+    """Print a list of equity candidates for user selection."""
+    print("\nMultiple matches found for this search term. Which company did you mean?", file=sys.stderr)
+    for i, candidate in enumerate(candidates, 1):
+        company = (
+            candidate.get("longname")
+            or candidate.get("shortname")
+            or candidate.get("longName")
+            or candidate.get("shortName")
+            or "Unknown"
+        )
+        ticker = candidate.get("symbol", "?").upper()
+        print(f"  {i}. {company} ({ticker})", file=sys.stderr)
+    print(
+        "\nRetry with: --confirmed-ticker TICKER (e.g., --confirmed-ticker AAPL)",
+        file=sys.stderr,
+    )
+
+
+def validate_ticker_in_candidates(confirmed_ticker: str, candidates: list) -> dict:
+    """Validate that the confirmed ticker exists in the candidates and return it."""
+    confirmed_ticker = confirmed_ticker.strip().upper()
+    for candidate in candidates:
+        if str(candidate.get("symbol", "")).upper() == confirmed_ticker:
+            return candidate
+    # Ticker not in candidates - raise error
+    tickers = [str(c.get("symbol", "")).upper() for c in candidates]
+    raise ValueError(
+        f"Confirmed ticker {confirmed_ticker!r} not found in candidates: {', '.join(tickers)}"
+    )
+
+
+def resolve_equity(brand: str, confirmed_ticker: str = None) -> dict:
+    """Resolve a brand or ticker through a fixture or Yahoo Finance.
+    
+    If multiple equity matches are found and confirmed_ticker is None, raises MultipleMatches.
+    If confirmed_ticker is provided, validates and returns the matching candidate.
+    """
+
     if FIXTURE_DATA is not None:
         entry = fixture_symbol(brand)
         if not entry:
@@ -1155,11 +1342,36 @@ def resolve_equity(brand: str) -> dict:
     if not equity_matches:
         raise ValueError(f"No publicly traded stock was found for {brand!r}.")
 
-    match = next(
+    # If confirmed_ticker is provided first, validate and use it
+    if confirmed_ticker:
+        match = validate_ticker_in_candidates(confirmed_ticker, equity_matches)
+        ticker = str(match["symbol"]).strip().upper()
+        company = (
+            match.get("longname")
+            or match.get("shortname")
+            or match.get("longName")
+            or match.get("shortName")
+            or brand
+        )
+        return {"brand": brand, "ticker": ticker, "company": company}
+
+    # Try exact match first (when no confirmation provided)
+    exact_match = next(
         (quote for quote in equity_matches
          if str(quote["symbol"]).upper() == brand.strip().upper()),
-        equity_matches[0],
+        None,
     )
+    
+    # If we have an exact match, use it; if multiple candidates and no exact match, raise exception
+    if exact_match:
+        match = exact_match
+    elif len(equity_matches) > 1:
+        # Multiple candidates exist - require confirmation
+        raise MultipleMatches(brand, equity_matches)
+    else:
+        # Single candidate with no exact match - use it
+        match = equity_matches[0]
+
     ticker = str(match["symbol"]).strip().upper()
     company = (
         match.get("longname")
@@ -1193,9 +1405,17 @@ def check_watched_symbol(resolved: dict, threshold_percent: float, database_path
         date.today(),
         resolved=resolved,
     )
+    
+    # Store any new splits discovered
+    store_splits(ticker, quote.get("split_dates", []), database_path)
+    
     observations = sorted(quote["observations"], key=observation_session_date)
     latest = observations[-1]
-    latest_snapshot_stored = store_snapshot({**quote, **latest}, database_path)
+    latest_snapshot_stored = store_snapshot(
+        {**quote, **latest}, database_path,
+        source_name=quote.get("source_name", "yahoo finance"),
+        source_url=quote.get("source_url")
+    )
     new_price = latest["price"]
     new_session_date = observation_session_date(latest)
     baseline_price, baseline_session_date = row
@@ -1237,6 +1457,21 @@ def check_watched_symbol(resolved: dict, threshold_percent: float, database_path
             "currency": quote["currency"],
         }
 
+    if baseline_session_date is not None and new_session_date < baseline_session_date:
+        return {
+            "baseline_established": False,
+            "older_session": True,
+            "flag": False,
+            "new_price": new_price,
+            "new_session_date": new_session_date,
+            "net_change": None,
+            "percent_change": None,
+            "threshold_percent": threshold_percent,
+            "latest_snapshot_id": latest_snapshot_stored,
+            "currency": quote["currency"],
+            "reason": "older exchange session than current baseline",
+        }
+
     pair = {
         "price_basis": "unadjusted",
         "split_dates": quote.get("split_dates", []),
@@ -1245,7 +1480,21 @@ def check_watched_symbol(resolved: dict, threshold_percent: float, database_path
         "price": baseline_price,
         "exchange_session_date": baseline_session_date,
     }
-    if not comparison_is_valid(pair, baseline, latest):
+    
+    # Check if comparison is valid using both current and historical splits
+    if not comparison_is_valid_with_history(pair, baseline, latest, ticker, database_path):
+        # Split detected: rebaseline silently without triggering an alert
+        with closing(sqlite3.connect(database_path)) as connection, connection:
+            connection.execute(
+                """
+                UPDATE watched_symbols
+                SET baseline_price = ?, baseline_session_date = ?
+                WHERE company_id = (
+                    SELECT company_id FROM companies WHERE ticker = ?
+                )
+                """,
+                (new_price, new_session_date, ticker),
+            )
         return {
             "baseline_established": False,
             "flag": False,
@@ -1256,7 +1505,7 @@ def check_watched_symbol(resolved: dict, threshold_percent: float, database_path
             "threshold_percent": threshold_percent,
             "latest_snapshot_id": latest_snapshot_stored,
             "currency": quote["currency"],
-            "reason": "comparison skipped across a stock split",
+            "reason": "baseline reestablished after stock split",
         }
 
     net_change = new_price - baseline_price
@@ -1290,13 +1539,17 @@ def check_watched_symbol(resolved: dict, threshold_percent: float, database_path
 
 
 def summarize_brand(brand: str, start_date: date, end_date: date,
-                    database_path: Path, resolved: dict) -> None:
+                    database_path: Path, resolved: dict, reports_dir: Path | None = None) -> None:
     """Fetch, save, and report one brand without coupling it to other brands."""
+    if reports_dir is None:
+        reports_dir = Path.cwd() / REPORTS_DIR_NAME
     quote = fetch_stock_history(brand, start_date, end_date, resolved=resolved)
     snapshot_ids = {}
     for observation in quote["observations"]:
         snapshot_ids[observation["observed_at"]] = store_snapshot(
-            {**quote, **observation}, database_path
+            {**quote, **observation}, database_path,
+            source_name=quote.get("source_name", "yahoo finance"),
+            source_url=quote.get("source_url")
         )
     moves = significant_moves(quote)
     news_by_move = {}
@@ -1327,7 +1580,7 @@ def summarize_brand(brand: str, start_date: date, end_date: date,
             store_news_item(article, snapshot_id, database_path)
     report_path = write_report(
         quote,
-        Path.cwd() / REPORTS_DIR_NAME,
+        reports_dir,
         start_date,
         end_date,
         moves,
@@ -1415,7 +1668,6 @@ def fixture_quote(entry: dict, brand: str) -> dict:
         "source": "Local fixture",
     }
 
-
 def format_runtime_path(path: Path) -> str:
     """Return a concise working-directory-relative path when possible."""
     try:
@@ -1435,38 +1687,51 @@ def main() -> int:
         print(f"Error: {error}", file=sys.stderr)
         return 1
 
+    fixture_mode = FIXTURE_DATA is not None
+
     if args.command == "init":
         try:
-            database_path = initialize_project()
+            database_path = initialize_project(fixture_mode=fixture_mode)
         except (OSError, sqlite3.Error) as error:
             print(f"Error: {error}", file=sys.stderr)
             return 1
-        print(f"Initialized .state/ at {Path.cwd() / STATE_DIR_NAME}")
-        print(f"Initialized reports/ at {Path.cwd() / REPORTS_DIR_NAME}")
+        state_dir = STATE_DIR_FIXTURE if fixture_mode else STATE_DIR_NAME
+        reports_dir = REPORTS_DIR_FIXTURE if fixture_mode else REPORTS_DIR_NAME
+        print(f"Initialized {state_dir}/ at {Path.cwd() / state_dir}")
+        print(f"Initialized {reports_dir}/ at {Path.cwd() / reports_dir}")
         print(f"Initialized SQLite database at {database_path}")
+        if fixture_mode:
+            print("(Fixture mode: data isolated from live market data)")
         return 0
 
     if args.command in {"price", "summarize"}:
         try:
-            database_path = initialize_project()
+            database_path = initialize_project(fixture_mode=fixture_mode)
             start_date, end_date = get_date_range(args.months, args.fromdate)
         except (RuntimeError, ValueError, OSError, sqlite3.Error) as error:
             print(f"Error: {error}", file=sys.stderr)
             return 1
         had_errors = False
+        confirmed_ticker = getattr(args, "confirmed_ticker", None)
+        reports_dir = REPORTS_DIR_FIXTURE if fixture_mode else REPORTS_DIR_NAME
         for brand in args.brand:
             resolved = None
             try:
-                resolved = resolve_equity(brand)
+                resolved = resolve_equity(brand, confirmed_ticker)
                 summarize_brand(
-                    brand, start_date, end_date, database_path, resolved
+                    brand, start_date, end_date, database_path, resolved,
+                    reports_dir=Path.cwd() / reports_dir
                 )
+            except MultipleMatches as multi_error:
+                # Show candidates and ask user to confirm
+                format_equity_candidates(multi_error.candidates)
+                had_errors = True
             except (RuntimeError, ValueError, OSError, sqlite3.Error) as error:
                 had_errors = True
                 failed_ticker = resolved["ticker"] if resolved else None
                 try:
                     error_report = write_error_report(
-                        Path.cwd() / REPORTS_DIR_NAME,
+                        Path.cwd() / reports_dir,
                         brand,
                         str(error),
                         failed_ticker,
@@ -1485,15 +1750,20 @@ def main() -> int:
 
     if args.command == "watch":
         try:
-            database_path = initialize_project()
-            resolved = resolve_equity(args.brand)
+            database_path = initialize_project(fixture_mode=fixture_mode)
+            confirmed_ticker = getattr(args, "confirmed_ticker", None)
+            resolved = resolve_equity(args.brand, confirmed_ticker)
             watched = add_watched_symbol(
-                resolved, args.confirmed_ticker, database_path
+                resolved, confirmed_ticker, database_path
             )
             print(
                 f"Watching {watched['company']} ({watched['ticker']}); "
                 f"Yahoo Finance confirmed the symbol."
             )
+        except MultipleMatches as multi_error:
+            # Show candidates and ask user to confirm
+            format_equity_candidates(multi_error.candidates)
+            return 1
         except (RuntimeError, ValueError, OSError, sqlite3.Error) as error:
             print(f"Error: {error}", file=sys.stderr)
             return 1
@@ -1501,11 +1771,12 @@ def main() -> int:
 
     if args.command == "watch-check":
         try:
-            database_path = initialize_project()
+            database_path = initialize_project(fixture_mode=fixture_mode)
         except (RuntimeError, ValueError, OSError, sqlite3.Error) as error:
             print(f"Error: {error}", file=sys.stderr)
             return 1
 
+        reports_dir = REPORTS_DIR_FIXTURE if fixture_mode else REPORTS_DIR_NAME
         had_errors = False
         for brand in args.brand:
             resolved = None
@@ -1514,12 +1785,17 @@ def main() -> int:
                 result = check_watched_symbol(
                     resolved, args.threshold_percent, database_path
                 )
+            except MultipleMatches as multi_error:
+                # Show candidates and ask user to confirm
+                had_errors = True
+                format_equity_candidates(multi_error.candidates)
+                continue
             except (RuntimeError, ValueError, OSError, sqlite3.Error) as error:
                 had_errors = True
                 ticker = resolved["ticker"] if resolved else None
                 try:
                     error_report = write_error_report(
-                        Path.cwd() / REPORTS_DIR_NAME,
+                        Path.cwd() / reports_dir,
                         brand,
                         str(error),
                         ticker,
@@ -1549,6 +1825,11 @@ def main() -> int:
                     f"No changes for {resolved['ticker']}: "
                     f"session {result['new_session_date']} matches the baseline session."
                 )
+            elif result.get("older_session"):
+                print(
+                    f"Skipped for {resolved['ticker']}: "
+                    f"session {result['new_session_date']} is older than the baseline session."
+                )
             elif result["percent_change"] is None:
                 print(
                     f"Comparison skipped for {resolved['ticker']}: "
@@ -1565,7 +1846,7 @@ def main() -> int:
                 )
 
             report_path = write_watch_check_report(
-                Path.cwd() / REPORTS_DIR_NAME,
+                Path.cwd() / reports_dir,
                 resolved["ticker"],
                 resolved["company"],
                 result,

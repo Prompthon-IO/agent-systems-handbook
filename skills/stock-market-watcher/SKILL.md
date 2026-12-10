@@ -122,7 +122,7 @@ Define these tables in `.state/stock_market_watcher.db`:
 
 - Treat external sources as read-only and use public information only. Do not submit forms, alter remote data, create accounts, place trades, or bypass paywalls, login requirements, rate limits, anti-bot controls, or other access restrictions.
 - Never ask for, collect, store, or transmit credentials, API keys, payment details, or brokerage access. If access requires them, stop and explain that the source cannot be used.
-- Limit local writes to appending observations to `.state/stock_market_watcher.db` and creating reports under `reports/`. Never stage, commit, or otherwise track these outputs in git, and do not overwrite or delete prior observations.
+- Limit local writes to appending observations to `.state/stock_market_watcher.db` and creating reports under `reports/`. Never stage, commit, or otherwise track these outputs in git. For the same stock, session date, currency, and price basis: exact duplicate snapshots from repeated runs are deduplicated (the first observation per session is retained); different observations are always preserved.
 - Include the source, exchange session date, and capture time for reported prices; distinguish delayed or historical data from live data. Do not infer missing values or present estimates as confirmed facts.
 - Clearly report unavailable, ambiguous, or incomplete price data; never fabricate results or present failed fetches as successful. For news summaries, follow the article-summary guidance above without generic page-access or causation disclaimers. Keep conclusions factual, not personalized financial advice or buy/sell recommendations.
 

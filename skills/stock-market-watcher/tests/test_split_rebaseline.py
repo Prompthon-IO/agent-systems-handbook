@@ -1,0 +1,233 @@
+"""Test that stock splits trigger rebaseline without false alerts."""
+import tempfile
+import unittest
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+import sqlite3
+
+from scripts import stock_watcher as watcher
+
+
+class SplitRebaselineTests(unittest.TestCase):
+    """Verify that splits trigger rebaseline and that expired splits allow new comparisons."""
+
+    def _create_quote_with_split(
+        self, session_date: str, price: float, split_dates: list[str] = None
+    ) -> dict:
+        """Create a quote with optional split dates."""
+        if split_dates is None:
+            split_dates = []
+        timestamp = int(datetime(2024, 1, 3, 17, tzinfo=timezone.utc).timestamp())
+        return {
+            "ticker": "AAPL",
+            "company": "Apple Inc.",
+            "currency": "USD",
+            "price_hint": 2,
+            "price_basis": "unadjusted",
+            "split_dates": split_dates,
+            "source_name": "yahoo finance",
+            "source_url": "https://query1.finance.yahoo.com",
+            "observations": [
+                {
+                    "exchange_session_date": session_date,
+                    "observed_at": f"{session_date}T20:00:00+00:00",
+                    "price": price,
+                    "price_basis": "unadjusted",
+                }
+            ],
+        }
+
+    def test_split_inside_lookback_skips_comparison_and_rebaselines(self):
+        """When a split date falls within the comparison window, baseline is updated silently."""
+        with tempfile.TemporaryDirectory() as directory:
+            project_dir = Path(directory)
+            database_path = watcher.initialize_project(project_dir, fixture_mode=False)
+
+            # Register AAPL with an initial baseline
+            with watcher.closing(watcher.sqlite3.connect(database_path)) as connection, connection:
+                connection.execute(
+                    "INSERT INTO companies (name, ticker, created_at) VALUES (?, ?, ?)",
+                    ("Apple Inc.", "AAPL", datetime.now(timezone.utc).isoformat()),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO watched_symbols (company_id, added_at, baseline_price, baseline_session_date, active)
+                    VALUES ((SELECT company_id FROM companies WHERE ticker = ?), ?, ?, ?, 1)
+                    """,
+                    ("AAPL", datetime.now(timezone.utc).isoformat(), 150.0, "2024-01-10"),
+                )
+
+            # Quote with split date between baseline and new observation
+            quote = self._create_quote_with_split(
+                session_date="2024-01-15", price=75.0, split_dates=["2024-01-12"]
+            )
+
+            # Mock fetch_stock_history to return our quote
+            with patch.object(watcher, "fetch_stock_history", return_value=quote):
+                result = watcher.check_watched_symbol(
+                    resolved={"ticker": "AAPL"},
+                    threshold_percent=2.0,
+                    database_path=database_path,
+                )
+
+            # Should rebaseline without alert
+            self.assertFalse(result["flag"])
+            self.assertEqual(result["reason"], "baseline reestablished after stock split")
+            self.assertEqual(result["new_price"], 75.0)
+            self.assertEqual(result["new_session_date"], "2024-01-15")
+
+            # Verify baseline was updated in database
+            with watcher.closing(watcher.sqlite3.connect(database_path)) as connection:
+                updated = connection.execute(
+                    "SELECT baseline_price, baseline_session_date FROM watched_symbols WHERE company_id = 1"
+                ).fetchone()
+            self.assertEqual(updated, (75.0, "2024-01-15"))
+
+    def test_split_outside_lookback_allows_comparison(self):
+        """When a split date falls outside the 31-day lookback, it should not block comparison."""
+        with tempfile.TemporaryDirectory() as directory:
+            project_dir = Path(directory)
+            database_path = watcher.initialize_project(project_dir, fixture_mode=False)
+
+            # Register AAPL with an old baseline (more than 31 days ago)
+            old_baseline_date = (date(2024, 1, 15) - timedelta(days=35)).isoformat()
+            with watcher.closing(watcher.sqlite3.connect(database_path)) as connection, connection:
+                connection.execute(
+                    "INSERT INTO companies (name, ticker, created_at) VALUES (?, ?, ?)",
+                    ("Apple Inc.", "AAPL", datetime.now(timezone.utc).isoformat()),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO watched_symbols (company_id, added_at, baseline_price, baseline_session_date, active)
+                    VALUES ((SELECT company_id FROM companies WHERE ticker = ?), ?, ?, ?, 1)
+                    """,
+                    ("AAPL", datetime.now(timezone.utc).isoformat(), 150.0, old_baseline_date),
+                )
+
+            # Quote with old split date (outside lookback) and significant price change
+            # 160/150 = 6.67% change, above 2% threshold
+            quote = self._create_quote_with_split(
+                session_date="2024-01-15", price=160.0, split_dates=[old_baseline_date]
+            )
+
+            with patch.object(watcher, "fetch_stock_history", return_value=quote):
+                result = watcher.check_watched_symbol(
+                    resolved={"ticker": "AAPL"},
+                    threshold_percent=2.0,
+                    database_path=database_path,
+                )
+
+            # Should allow comparison and trigger alert
+            self.assertTrue(result["flag"])
+            self.assertAlmostEqual(result["percent_change"], 6.67, places=1)
+
+    def test_post_split_quote_rebaselines_then_enables_next_comparison(self):
+        """After a split rebase, the next session should check for significant moves."""
+        with tempfile.TemporaryDirectory() as directory:
+            project_dir = Path(directory)
+            database_path = watcher.initialize_project(project_dir, fixture_mode=False)
+
+            # Register AAPL with initial baseline
+            with watcher.closing(watcher.sqlite3.connect(database_path)) as connection, connection:
+                connection.execute(
+                    "INSERT INTO companies (name, ticker, created_at) VALUES (?, ?, ?)",
+                    ("Apple Inc.", "AAPL", datetime.now(timezone.utc).isoformat()),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO watched_symbols (company_id, added_at, baseline_price, baseline_session_date, active)
+                    VALUES ((SELECT company_id FROM companies WHERE ticker = ?), ?, ?, ?, 1)
+                    """,
+                    ("AAPL", datetime.now(timezone.utc).isoformat(), 150.0, "2024-01-10"),
+                )
+
+            # First: quote with split date that spans baseline → rebaseline
+            quote1 = self._create_quote_with_split(
+                session_date="2024-01-15", price=75.0, split_dates=["2024-01-12"]
+            )
+            with patch.object(watcher, "fetch_stock_history", return_value=quote1):
+                result1 = watcher.check_watched_symbol(
+                    resolved={"ticker": "AAPL"},
+                    threshold_percent=2.0,
+                    database_path=database_path,
+                )
+            self.assertFalse(result1["flag"])
+            self.assertEqual(result1["new_session_date"], "2024-01-15")
+
+            # Verify baseline was updated
+            with watcher.closing(watcher.sqlite3.connect(database_path)) as connection:
+                updated_baseline = connection.execute(
+                    "SELECT baseline_price, baseline_session_date FROM watched_symbols WHERE company_id = 1"
+                ).fetchone()
+            self.assertEqual(updated_baseline, (75.0, "2024-01-15"))
+
+            # Second: new quote with significant change (no split) → should alert
+            # 82.5/75.0 = 10% change, above 2% threshold
+            quote2 = self._create_quote_with_split(
+                session_date="2024-01-16", price=82.5, split_dates=[]
+            )
+            with patch.object(watcher, "fetch_stock_history", return_value=quote2):
+                result2 = watcher.check_watched_symbol(
+                    resolved={"ticker": "AAPL"},
+                    threshold_percent=2.0,
+                    database_path=database_path,
+                )
+
+            # Should trigger alert on the new baseline
+            self.assertTrue(result2["flag"])
+            self.assertAlmostEqual(result2["percent_change"], 10.0, places=1)
+
+    def test_split_2for1_inside_then_outside_lookback(self):
+        """Test 2-for-1 split inside lookback (rebaseline), then outside (allow comparison)."""
+        with tempfile.TemporaryDirectory() as directory:
+            project_dir = Path(directory)
+            database_path = watcher.initialize_project(project_dir, fixture_mode=False)
+
+            # Register AAPL with baseline
+            with watcher.closing(watcher.sqlite3.connect(database_path)) as connection, connection:
+                connection.execute(
+                    "INSERT INTO companies (name, ticker, created_at) VALUES (?, ?, ?)",
+                    ("Apple Inc.", "AAPL", datetime.now(timezone.utc).isoformat()),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO watched_symbols (company_id, added_at, baseline_price, baseline_session_date, active)
+                    VALUES ((SELECT company_id FROM companies WHERE ticker = ?), ?, ?, ?, 1)
+                    """,
+                    ("AAPL", datetime.now(timezone.utc).isoformat(), 200.0, "2024-01-10"),
+                )
+
+            # Phase 1: 2-for-1 split inside lookback
+            split_date = "2024-01-12"
+            quote1 = self._create_quote_with_split(
+                session_date="2024-01-15", price=100.0, split_dates=[split_date]
+            )
+            with patch.object(watcher, "fetch_stock_history", return_value=quote1):
+                result1 = watcher.check_watched_symbol(
+                    resolved={"ticker": "AAPL"},
+                    threshold_percent=2.0,
+                    database_path=database_path,
+                )
+            self.assertFalse(result1["flag"])
+
+            # Phase 2: 35+ days later, same split date is outside lookback
+            # Baseline is now 100.0 from 2024-01-15
+            future_date = "2024-02-20"  # ~36 days after split
+            quote2 = self._create_quote_with_split(
+                session_date=future_date, price=110.0, split_dates=[split_date]
+            )
+            with patch.object(watcher, "fetch_stock_history", return_value=quote2):
+                result2 = watcher.check_watched_symbol(
+                    resolved={"ticker": "AAPL"},
+                    threshold_percent=2.0,
+                    database_path=database_path,
+                )
+
+            # Should allow comparison (10% change, above 2% threshold)
+            self.assertTrue(result2["flag"])
+            self.assertAlmostEqual(result2["percent_change"], 10.0, places=1)
+
+
+if __name__ == "__main__":
+    unittest.main()
