@@ -228,6 +228,131 @@ class SplitRebaselineTests(unittest.TestCase):
             self.assertTrue(result2["flag"])
             self.assertAlmostEqual(result2["percent_change"], 10.0, places=1)
 
+    def test_extended_fetch_covers_gap_with_split(self):
+        """When baseline is old (>31 days) and split occurs in gap, extended fetch detects it."""
+        with tempfile.TemporaryDirectory() as directory:
+            project_dir = Path(directory)
+            database_path = watcher.initialize_project(project_dir, fixture_mode=False)
+
+            # Register AAPL with baseline 40 days ago
+            baseline_date = (date(2024, 1, 15) - timedelta(days=40)).isoformat()
+            with watcher.closing(watcher.sqlite3.connect(database_path)) as connection, connection:
+                connection.execute(
+                    "INSERT INTO companies (name, ticker, created_at) VALUES (?, ?, ?)",
+                    ("Apple Inc.", "AAPL", datetime.now(timezone.utc).isoformat()),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO watched_symbols (company_id, added_at, baseline_price, baseline_session_date, active)
+                    VALUES ((SELECT company_id FROM companies WHERE ticker = ?), ?, ?, ?, 1)
+                    """,
+                    ("AAPL", datetime.now(timezone.utc).isoformat(), 100.0, baseline_date),
+                )
+
+            # Create a quote that spans from baseline to today
+            # Include a split that occurred 35 days after baseline (would be outside 31-day window)
+            split_date = (date.fromisoformat(baseline_date) + timedelta(days=35)).isoformat()
+            today = date.today().isoformat()
+            quote = {
+                "ticker": "AAPL",
+                "company": "Apple Inc.",
+                "currency": "USD",
+                "price_hint": 2,
+                "price_basis": "unadjusted",
+                "split_dates": [split_date],
+                "source_name": "yahoo finance",
+                "source_url": "https://query1.finance.yahoo.com",
+                "observations": [
+                    {
+                        "exchange_session_date": baseline_date,
+                        "observed_at": f"{baseline_date}T20:00:00+00:00",
+                        "price": 100.0,
+                        "price_basis": "unadjusted",
+                    },
+                    {
+                        "exchange_session_date": today,
+                        "observed_at": f"{today}T20:00:00+00:00",
+                        "price": 50.0,
+                        "price_basis": "unadjusted",
+                    },
+                ],
+            }
+
+            with patch.object(watcher, "fetch_stock_history", return_value=quote):
+                result = watcher.check_watched_symbol(
+                    resolved={"ticker": "AAPL"},
+                    threshold_percent=2.0,
+                    database_path=database_path,
+                )
+
+            # Should rebaseline due to detected split, NOT trigger false alert
+            self.assertFalse(result["flag"])
+            self.assertEqual(result["reason"], "baseline reestablished after stock split")
+            self.assertEqual(result["new_price"], 50.0)
+
+    def test_coverage_error_when_full_interval_unavailable(self):
+        """When full baseline-to-latest interval cannot be verified, skip comparison."""
+        with tempfile.TemporaryDirectory() as directory:
+            project_dir = Path(directory)
+            database_path = watcher.initialize_project(project_dir, fixture_mode=False)
+
+            # Register AAPL with baseline 40 days ago
+            baseline_date = (date.today() - timedelta(days=40)).isoformat()
+            with watcher.closing(watcher.sqlite3.connect(database_path)) as connection, connection:
+                connection.execute(
+                    "INSERT INTO companies (name, ticker, created_at) VALUES (?, ?, ?)",
+                    ("Apple Inc.", "AAPL", datetime.now(timezone.utc).isoformat()),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO watched_symbols (company_id, added_at, baseline_price, baseline_session_date, active)
+                    VALUES ((SELECT company_id FROM companies WHERE ticker = ?), ?, ?, ?, 1)
+                    """,
+                    ("AAPL", datetime.now(timezone.utc).isoformat(), 100.0, baseline_date),
+                )
+
+            # Create a quote with a gap in coverage
+            # Observations start at today-30 (gap of 10 days from baseline)
+            # No split dates provided (so we can't verify if one occurred in the gap)
+            today = date.today()
+            fetch_start = today - timedelta(days=30)
+            quote = {
+                "ticker": "AAPL",
+                "company": "Apple Inc.",
+                "currency": "USD",
+                "price_hint": 2,
+                "price_basis": "unadjusted",
+                "split_dates": [],  # No split data
+                "source_name": "yahoo finance",
+                "source_url": "https://query1.finance.yahoo.com",
+                "observations": [
+                    {
+                        "exchange_session_date": fetch_start.isoformat(),
+                        "observed_at": f"{fetch_start.isoformat()}T20:00:00+00:00",
+                        "price": 50.0,
+                        "price_basis": "unadjusted",
+                    },
+                    {
+                        "exchange_session_date": today.isoformat(),
+                        "observed_at": f"{today.isoformat()}T20:00:00+00:00",
+                        "price": 55.0,  # 10% change, would trigger alert if compared
+                        "price_basis": "unadjusted",
+                    },
+                ],
+            }
+
+            with patch.object(watcher, "fetch_stock_history", return_value=quote):
+                result = watcher.check_watched_symbol(
+                    resolved={"ticker": "AAPL"},
+                    threshold_percent=2.0,
+                    database_path=database_path,
+                )
+
+            # Should NOT trigger alert; should indicate coverage error instead
+            self.assertFalse(result["flag"])
+            self.assertTrue(result.get("coverage_error", False))
+            self.assertIn("Cannot verify stock split history", result.get("reason", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

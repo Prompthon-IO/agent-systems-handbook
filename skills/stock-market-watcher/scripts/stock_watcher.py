@@ -584,13 +584,20 @@ def comparison_is_valid(quote: dict, first: dict, last: dict) -> bool:
 
 def comparison_is_valid_with_history(
     quote: dict, first: dict, last: dict, ticker: str, database_path: Path
-) -> bool:
-    """Reject comparisons across split events, including historical splits from database."""
+) -> tuple[bool, bool]:
+    """Reject comparisons across split events; verify coverage for full baseline→latest interval.
+    
+    Returns:
+        (is_valid, coverage_verified): 
+        - is_valid: True if no splits detected in [first, last] date range
+        - coverage_verified: True if we can verify full interval (split in fetch, or interval ≤31 days, or splits in db)
+    """
     if quote.get("price_basis") == "split-adjusted":
-        return True
+        return (True, True)
     
     start = date.fromisoformat(observation_session_date(first))
     end = date.fromisoformat(observation_session_date(last))
+    interval_days = (end - start).days
     
     # Check splits in current fetch window
     split_dates_in_fetch = quote.get("split_dates", [])
@@ -615,11 +622,30 @@ def comparison_is_valid_with_history(
     
     # Combine both sources and check for splits in the range
     all_split_dates = list(set(split_dates_in_fetch + database_split_dates))
-    
-    return not any(
+    is_valid = not any(
         start < date.fromisoformat(split_date) <= end
         for split_date in all_split_dates
     )
+    
+    # Verify coverage: if interval > 31 days, we need high confidence about splits
+    # - If splits are in current fetch: Yahoo delivered them, so coverage is verified
+    # - If splits are in database: we've captured history from prior runs
+    # - If interval ≤ 31 days: safe to assume complete coverage
+    # - If interval > 31 days with NO splits found: check observations span to verify
+    coverage_verified = True
+    if interval_days > 31:
+        # If we found splits in fetch data or database, coverage is implicitly verified
+        # (Yahoo's split response indicates coverage, database indicates prior capture)
+        if not (split_dates_in_fetch or database_split_dates):
+            # No splits found anywhere: verify observations actually span the interval
+            observations = sorted(quote["observations"], key=observation_session_date)
+            if observations:
+                fetch_start = date.fromisoformat(observation_session_date(observations[0]))
+                # If fetch doesn't cover from baseline, we can't be sure no split occurred
+                if fetch_start > start:
+                    coverage_verified = False
+    
+    return (is_valid, coverage_verified)
 
 
 def significant_moves(quote: dict) -> list[dict]:
@@ -1399,10 +1425,28 @@ def check_watched_symbol(resolved: dict, threshold_percent: float, database_path
     if row is None:
         raise ValueError(f"{ticker} is not in the active watchlist.")
 
+    baseline_price, baseline_session_date = row
+    today = date.today()
+    
+    # Determine fetch span: if baseline is >31 days old, extend fetch to cover baseline→today
+    if baseline_session_date:
+        try:
+            baseline_session_date_obj = date.fromisoformat(baseline_session_date)
+            days_since_baseline = (today - baseline_session_date_obj).days
+            if days_since_baseline > 31:
+                fetch_start = baseline_session_date_obj
+            else:
+                fetch_start = today - timedelta(days=31)
+        except (ValueError, TypeError):
+            # Invalid baseline_session_date format; fall back to 31-day window
+            fetch_start = today - timedelta(days=31)
+    else:
+        fetch_start = today - timedelta(days=31)
+
     quote = fetch_stock_history(
         ticker,
-        date.today() - timedelta(days=31),
-        date.today(),
+        fetch_start,
+        today,
         resolved=resolved,
     )
     
@@ -1418,7 +1462,7 @@ def check_watched_symbol(resolved: dict, threshold_percent: float, database_path
     )
     new_price = latest["price"]
     new_session_date = observation_session_date(latest)
-    baseline_price, baseline_session_date = row
+    # baseline_price and baseline_session_date already retrieved at top of function
 
     if baseline_price is None or baseline_session_date is None:
         with closing(sqlite3.connect(database_path)) as connection, connection:
@@ -1482,7 +1526,9 @@ def check_watched_symbol(resolved: dict, threshold_percent: float, database_path
     }
     
     # Check if comparison is valid using both current and historical splits
-    if not comparison_is_valid_with_history(pair, baseline, latest, ticker, database_path):
+    is_valid, coverage_verified = comparison_is_valid_with_history(quote, baseline, latest, ticker, database_path)
+    
+    if not is_valid:
         # Split detected: rebaseline silently without triggering an alert
         with closing(sqlite3.connect(database_path)) as connection, connection:
             connection.execute(
@@ -1506,6 +1552,25 @@ def check_watched_symbol(resolved: dict, threshold_percent: float, database_path
             "latest_snapshot_id": latest_snapshot_stored,
             "currency": quote["currency"],
             "reason": "baseline reestablished after stock split",
+        }
+    
+    if not coverage_verified:
+        # Cannot verify split history for full baseline→latest interval: skip comparison
+        return {
+            "baseline_established": False,
+            "flag": False,
+            "coverage_error": True,
+            "new_price": new_price,
+            "new_session_date": new_session_date,
+            "net_change": None,
+            "percent_change": None,
+            "threshold_percent": threshold_percent,
+            "latest_snapshot_id": latest_snapshot_stored,
+            "currency": quote["currency"],
+            "reason": (
+                f"Cannot verify stock split history for interval {baseline_session_date}..{new_session_date}. "
+                f"Comparison skipped to avoid false alert due to potential undetected splits."
+            ),
         }
 
     net_change = new_price - baseline_price
