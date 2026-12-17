@@ -3,8 +3,8 @@
 The stock watcher uses Yahoo Finance as its **only news-discovery source**. It
 searches the public Yahoo Finance search endpoint:
 
-- Endpoint: <https://query1.finance.yahoo.com/v1/finance/search>
-- Website: <https://finance.yahoo.com/>
+- Endpoint: `https://query1.finance.yahoo.com/v1/finance/search`
+- Website: `https://finance.yahoo.com/`
 
 For each selected daily price move, the script searches Yahoo Finance using the
 ticker and move date, then the ticker alone. If neither query yields an article
