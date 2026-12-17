@@ -27,8 +27,9 @@ Do not use this skill for non-financial questions, requests to perform trades, s
 - Availability depends on Yahoo Finance, network policy, and the requested listing. The same chat prompt cannot guarantee access across different execution environments or coverage for every company.
 - Yahoo Finance's daily chart `close` values are the sole price series. Prices remain in the currency supplied by Yahoo Finance; no FX series is fetched. See `references/yahoo-finance-prices.md` for the endpoints, extracted fields, exchange coverage, and limitations.
 - Yahoo Finance is the sole source used for news discovery; see `references/yahoo-finance-news.md`.
-- Local SQLite state path: `.state/stock_market_watcher.db` under Codex's working directory. This database is local runtime state and must not be committed.
-- Markdown report output path: `reports/` under the same working directory. Create it if needed; generated reports must not be committed.
+- Live SQLite state path: `.state/stock_market_watcher.db` under Codex's working directory. This database is local runtime state and must not be committed.
+- Live Markdown report output path: `reports/` under the same working directory. Create it if needed; generated reports must not be committed.
+- Explicit offline fixture runs use `.state_fixture/stock_market_watcher.db` and `reports_fixture/` instead. Fixture state and reports must not seed or collide with live data.
 - Supporting folders: `references/` and `agents/` inside the installed skill directory.
 
 ## Workflows & Execution Steps
@@ -60,6 +61,8 @@ Trigger this workflow for phrases such as “summarize Apple’s stock over the 
 3. Append every observation to `snapshots` and generate the normal Markdown report.
 4. Apply the per-move Yahoo Finance news search and summary requirements in the normal workflow for every significant move.
 5. Do not create or update a `watched_symbols` row for summarization requests.
+
+If Yahoo Finance returns several equity candidates for an ambiguous name, present the candidates and stop before fetching or writing market data. Continue only after the user supplies `--confirmed-ticker` with an exact ticker from the candidate list.
 
 Run this directly with:
 
@@ -99,30 +102,35 @@ For a request covering multiple brands, pass `--brand` once per brand in a singl
 - For later checks, calculate signed net change and percentage change from the baseline.
 - Trigger a flag only when the percentage is strictly greater than `+threshold` or strictly less than `-threshold`; exactly matching the threshold does not flag.
 - Update the baseline only when the latest session date differs from `baseline_session_date` and the prices are comparable.
-- Unadjusted comparisons across a stock split are skipped rather than used for an alert or baseline update.
+- Reject older or same-session quotes: neither may alert nor overwrite the existing baseline.
+- Unadjusted comparisons spanning an identified stock split are skipped rather than used for an alert. Silently establish a verified post-split close as the new baseline without alerting. Check corporate actions across the full baseline-to-latest interval, not only the 31-day fetch window. If an interval cannot be verified, skip it rather than alerting. Once a verified split is rebaselined, subsequent newer sessions compare normally.
 
 ## SQLite Schema
 
 Define these tables in `.state/stock_market_watcher.db`:
 
 - `companies(company_id, name, ticker, created_at)`
-- `snapshots(snapshot_id, company_id, captured_at, observed_at, exchange_session_date, price, currency, price_basis)`
+- `snapshots(snapshot_id, company_id, captured_at, observed_at, exchange_session_date, price, currency, exchange, price_basis, source_name, source_url)`
 - `news_items(news_id, snapshot_id, published_at, title, url, summary)`
 - `watched_symbols(watch_id, company_id, added_at, active, baseline_price, baseline_session_date)`
+- `splits(split_id, company_id, split_date, recorded_at)`
 
 ## Output
 
 - All paths below are relative to Codex's working directory, not the skill installation directory. If it is not writable, report the error rather than writing to another location.
-- SQLite database: `.state/stock_market_watcher.db` for timestamped stock observations and watch registrations. Create `.state/` if it does not exist.
-- Markdown report: a generated report file in `reports/`, named `[ticker-name]_[current date in YYYYMMDD].md` (for example, `AAPL_20261122.md`). Create `reports/` if it does not exist.
-- Partial-failure report: `reports/[ticker]_[YYYYMMDD]_error.md`, with the failure reason and not-checked warning.
+- Live SQLite database: `.state/stock_market_watcher.db` for timestamped stock observations and watch registrations. Create `.state/` if it does not exist.
+- Live Markdown report: a generated report file in `reports/`, named `[ticker-name]_[current date in YYYYMMDD].md` (for example, `AAPL_20261122.md`). Create `reports/` if it does not exist.
+- Fixture SQLite database: `.state_fixture/stock_market_watcher.db` for explicit offline fixture runs.
+- Fixture Markdown report: a generated report file in `reports_fixture/`, using the same filename convention as live reports.
+- Live partial-failure report: `reports/[ticker]_[YYYYMMDD]_error.md`, with the failure reason and not-checked warning.
+- Every watch-check Markdown report must include ticker, exchange, currency, price basis, source name and URL, quote/retrieval timestamp with timezone, latest observation timestamp with timezone, and data freshness.
 - These are runtime output files and must not be tracked or committed in git.
 
 ## Guardrails & Error Handling
 
 - Treat external sources as read-only and use public information only. Do not submit forms, alter remote data, create accounts, place trades, or bypass paywalls, login requirements, rate limits, anti-bot controls, or other access restrictions.
 - Never ask for, collect, store, or transmit credentials, API keys, payment details, or brokerage access. If access requires them, stop and explain that the source cannot be used.
-- Limit local writes to appending observations to `.state/stock_market_watcher.db` and creating reports under `reports/`. Never stage, commit, or otherwise track these outputs in git. For the same stock, session date, currency, and price basis: exact duplicate snapshots from repeated runs are deduplicated (the first observation per session is retained); different observations are always preserved.
+- Limit live local writes to appending observations to `.state/stock_market_watcher.db` and creating reports under `reports/`; use `.state_fixture/` and `reports_fixture/` for explicit fixture runs. Never stage, commit, or otherwise track these outputs in git. For the same stock, session date, currency, and price basis: exact duplicate snapshots from repeated runs are deduplicated (the first observation per session is retained); different observations are always preserved.
 - Include the source, exchange session date, and capture time for reported prices; distinguish delayed or historical data from live data. Do not infer missing values or present estimates as confirmed facts.
 - Clearly report unavailable, ambiguous, or incomplete price data; never fabricate results or present failed fetches as successful. For news summaries, follow the article-summary guidance above without generic page-access or causation disclaimers. Keep conclusions factual, not personalized financial advice or buy/sell recommendations.
 

@@ -110,6 +110,15 @@ class SplitRebaselineTests(unittest.TestCase):
             quote = self._create_quote_with_split(
                 session_date="2024-01-15", price=160.0, split_dates=[old_baseline_date]
             )
+            quote["observations"].insert(
+                0,
+                {
+                    "exchange_session_date": old_baseline_date,
+                    "observed_at": f"{old_baseline_date}T20:00:00+00:00",
+                    "price": 150.0,
+                    "price_basis": "unadjusted",
+                },
+            )
 
             with patch.object(watcher, "fetch_stock_history", return_value=quote):
                 result = watcher.check_watched_symbol(
@@ -216,6 +225,15 @@ class SplitRebaselineTests(unittest.TestCase):
             future_date = "2024-02-20"  # ~36 days after split
             quote2 = self._create_quote_with_split(
                 session_date=future_date, price=110.0, split_dates=[split_date]
+            )
+            quote2["observations"].insert(
+                0,
+                {
+                    "exchange_session_date": "2024-01-15",
+                    "observed_at": "2024-01-15T20:00:00+00:00",
+                    "price": 100.0,
+                    "price_basis": "unadjusted",
+                },
             )
             with patch.object(watcher, "fetch_stock_history", return_value=quote2):
                 result2 = watcher.check_watched_symbol(
@@ -352,6 +370,219 @@ class SplitRebaselineTests(unittest.TestCase):
             self.assertFalse(result["flag"])
             self.assertTrue(result.get("coverage_error", False))
             self.assertIn("Cannot verify stock split history", result.get("reason", ""))
+
+    def test_split_outside_31_day_fetch_with_no_cached_record_rebaselines(self):
+        """An uncached split discovered across the full interval must not alert."""
+        with tempfile.TemporaryDirectory() as directory:
+            project_dir = Path(directory)
+            database_path = watcher.initialize_project(project_dir, fixture_mode=False)
+
+            baseline_date = (date.today() - timedelta(days=40)).isoformat()
+            split_date = (date.today() - timedelta(days=35)).isoformat()
+            captured_at = datetime.now(timezone.utc).isoformat()
+
+            with watcher.closing(watcher.sqlite3.connect(database_path)) as connection, connection:
+                connection.execute(
+                    "INSERT INTO companies (name, ticker, created_at) VALUES (?, ?, ?)",
+                    ("Apple Inc.", "AAPL", captured_at),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO watched_symbols (
+                        company_id, added_at, active, baseline_price, baseline_session_date
+                    )
+                    VALUES (
+                        (SELECT company_id FROM companies WHERE ticker = ?),
+                        ?, 1, ?, ?
+                    )
+                    """,
+                    ("AAPL", captured_at, 200.0, baseline_date),
+                )
+                cached_splits = connection.execute(
+                    "SELECT COUNT(*) FROM splits s JOIN companies c ON c.company_id = s.company_id "
+                    "WHERE c.ticker = ?",
+                    ("AAPL",),
+                ).fetchone()[0]
+            self.assertEqual(cached_splits, 0)
+
+            quote = self._create_quote_with_split(
+                session_date=date.today().isoformat(),
+                price=110.0,
+                split_dates=[split_date],
+            )
+            quote["corporate_actions_verified"] = True
+            quote["observations"].insert(
+                0,
+                {
+                    "exchange_session_date": baseline_date,
+                    "observed_at": f"{baseline_date}T20:00:00+00:00",
+                    "price": 200.0,
+                    "price_basis": "unadjusted",
+                },
+            )
+
+            with patch.object(watcher, "fetch_stock_history", return_value=quote):
+                result = watcher.check_watched_symbol(
+                    resolved={"ticker": "AAPL"},
+                    threshold_percent=2.0,
+                    database_path=database_path,
+                )
+
+            self.assertFalse(result["flag"])
+            self.assertEqual(result["reason"], "baseline reestablished after stock split")
+            with watcher.closing(watcher.sqlite3.connect(database_path)) as connection:
+                updated = connection.execute(
+                    "SELECT baseline_price, baseline_session_date FROM watched_symbols "
+                    "WHERE company_id = (SELECT company_id FROM companies WHERE ticker = 'AAPL')"
+                ).fetchone()
+            self.assertEqual(updated, (110.0, date.today().isoformat()))
+
+    def test_split_before_baseline_with_partial_coverage_is_coverage_error(self):
+        """A split before the baseline must not be mistaken for an in-window split."""
+        with tempfile.TemporaryDirectory() as directory:
+            project_dir = Path(directory)
+            database_path = watcher.initialize_project(project_dir, fixture_mode=False)
+
+            baseline_date = (date.today() - timedelta(days=40)).isoformat()
+            split_date = (date.fromisoformat(baseline_date) - timedelta(days=5)).isoformat()
+            with watcher.closing(watcher.sqlite3.connect(database_path)) as connection, connection:
+                connection.execute(
+                    "INSERT INTO companies (name, ticker, created_at) VALUES (?, ?, ?)",
+                    ("Apple Inc.", "AAPL", datetime.now(timezone.utc).isoformat()),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO watched_symbols (company_id, added_at, baseline_price, baseline_session_date, active)
+                    VALUES ((SELECT company_id FROM companies WHERE ticker = ?), ?, ?, ?, 1)
+                    """,
+                    ("AAPL", datetime.now(timezone.utc).isoformat(), 100.0, baseline_date),
+                )
+
+            fetch_start = date.today() - timedelta(days=30)
+            quote = {
+                "ticker": "AAPL",
+                "company": "Apple Inc.",
+                "currency": "USD",
+                "price_hint": 2,
+                "price_basis": "unadjusted",
+                "split_dates": [split_date],
+                "source_name": "yahoo finance",
+                "source_url": "https://query1.finance.yahoo.com",
+                "observations": [
+                    {
+                        "exchange_session_date": fetch_start.isoformat(),
+                        "observed_at": f"{fetch_start.isoformat()}T20:00:00+00:00",
+                        "price": 50.0,
+                        "price_basis": "unadjusted",
+                    },
+                    {
+                        "exchange_session_date": date.today().isoformat(),
+                        "observed_at": f"{date.today().isoformat()}T20:00:00+00:00",
+                        "price": 55.0,
+                        "price_basis": "unadjusted",
+                    },
+                ],
+            }
+
+            with patch.object(watcher, "fetch_stock_history", return_value=quote):
+                result = watcher.check_watched_symbol(
+                    resolved={"ticker": "AAPL"},
+                    threshold_percent=2.0,
+                    database_path=database_path,
+                )
+
+            self.assertFalse(result["flag"])
+            self.assertTrue(result["coverage_error"])
+            self.assertNotEqual(result["reason"], "baseline reestablished after stock split")
+
+            with watcher.closing(watcher.sqlite3.connect(database_path)) as connection:
+                baseline = connection.execute(
+                    """
+                    SELECT baseline_price, baseline_session_date
+                    FROM watched_symbols
+                    WHERE company_id = (SELECT company_id FROM companies WHERE ticker = ?)
+                    """,
+                    ("AAPL",),
+                ).fetchone()
+            self.assertEqual(baseline, (100.0, baseline_date))
+
+    def test_cached_old_split_does_not_verify_partial_provider_coverage(self):
+        """An August 20 cached split does not verify October-only provider coverage."""
+        with tempfile.TemporaryDirectory() as directory:
+            project_dir = Path(directory)
+            database_path = watcher.initialize_project(project_dir, fixture_mode=False)
+            baseline_date = "2024-09-01"
+
+            with watcher.closing(watcher.sqlite3.connect(database_path)) as connection, connection:
+                connection.execute(
+                    "INSERT INTO companies (name, ticker, created_at) VALUES (?, ?, ?)",
+                    ("Apple Inc.", "AAPL", datetime.now(timezone.utc).isoformat()),
+                )
+                company_id = connection.execute(
+                    "SELECT company_id FROM companies WHERE ticker = ?",
+                    ("AAPL",),
+                ).fetchone()[0]
+                connection.execute(
+                    """
+                    INSERT INTO watched_symbols (company_id, added_at, baseline_price, baseline_session_date, active)
+                    VALUES (?, ?, ?, ?, 1)
+                    """,
+                    (company_id, datetime.now(timezone.utc).isoformat(), 100.0, baseline_date),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO splits (company_id, split_date, recorded_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (company_id, "2024-08-20", datetime.now(timezone.utc).isoformat()),
+                )
+
+            quote = {
+                "ticker": "AAPL",
+                "company": "Apple Inc.",
+                "currency": "USD",
+                "price_hint": 2,
+                "price_basis": "unadjusted",
+                "split_dates": [],
+                "source_name": "yahoo finance",
+                "source_url": "https://query1.finance.yahoo.com",
+                "observations": [
+                    {
+                        "exchange_session_date": "2024-10-01",
+                        "observed_at": "2024-10-01T20:00:00+00:00",
+                        "price": 50.0,
+                        "price_basis": "unadjusted",
+                    },
+                    {
+                        "exchange_session_date": "2024-10-31",
+                        "observed_at": "2024-10-31T20:00:00+00:00",
+                        "price": 55.0,
+                        "price_basis": "unadjusted",
+                    },
+                ],
+            }
+
+            with patch.object(watcher, "fetch_stock_history", return_value=quote):
+                result = watcher.check_watched_symbol(
+                    resolved={"ticker": "AAPL"},
+                    threshold_percent=2.0,
+                    database_path=database_path,
+                )
+
+            self.assertFalse(result["flag"])
+            self.assertTrue(result["coverage_error"])
+            self.assertNotEqual(result["reason"], "baseline reestablished after stock split")
+
+            with watcher.closing(watcher.sqlite3.connect(database_path)) as connection:
+                baseline = connection.execute(
+                    """
+                    SELECT baseline_price, baseline_session_date
+                    FROM watched_symbols
+                    WHERE company_id = (SELECT company_id FROM companies WHERE ticker = ?)
+                    """,
+                    ("AAPL",),
+                ).fetchone()
+            self.assertEqual(baseline, (100.0, baseline_date))
 
 
 if __name__ == "__main__":

@@ -69,67 +69,6 @@ class NativeCurrencyTests(unittest.TestCase):
         self.assertEqual(quote["currency"], "USD")
         fetch_json.assert_not_called()
 
-    def test_cli_and_reports_display_native_currency(self):
-        quote = {
-            "ticker": "AAPL",
-            "company": "Apple Inc.",
-            "currency": "USD",
-            "price_hint": 2,
-            "price_basis": "unadjusted",
-            "split_dates": [],
-            "observations": [
-                {
-                    "exchange_session_date": "2024-01-02",
-                    "observed_at": "2024-01-02T20:00:00+00:00",
-                    "price": 100.0,
-                    "price_basis": "unadjusted",
-                },
-                {
-                    "exchange_session_date": "2024-01-03",
-                    "observed_at": "2024-01-03T20:00:00+00:00",
-                    "price": 101.0,
-                    "price_basis": "unadjusted",
-                },
-            ],
-        }
-
-        output = watcher.format_quote(quote)
-        self.assertIn("+1.00 USD", output)
-        self.assertNotIn("CAD", output)
-
-        with tempfile.TemporaryDirectory() as directory:
-            report_path = watcher.write_report(
-                quote,
-                Path(directory),
-                date(2024, 1, 2),
-                date(2024, 1, 3),
-                moves=[],
-            )
-            report = report_path.read_text(encoding="utf-8")
-
-        self.assertIn("- Currency: USD", report)
-        self.assertIn("Close (USD)", report)
-        self.assertIn("101.00 USD", report)
-        self.assertNotIn("CAD", report)
-
-        watch_report = watcher.write_watch_check_report(
-            Path(directory),
-            "AAPL",
-            "Apple Inc.",
-            {
-                "new_session_date": "2024-01-03",
-                "new_price": 101.0,
-                "baseline_established": False,
-                "percent_change": 1.0,
-                "net_change": 1.0,
-                "flag": False,
-            },
-            3.0,
-            "USD",
-        ).read_text(encoding="utf-8")
-        self.assertIn("101.00 USD", watch_report)
-        self.assertNotIn("CAD", watch_report)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -93,6 +93,8 @@ The first check establishes a baseline; the second reports the same session with
 
 The skill does not place trades, connect to brokerage accounts, bypass access controls, or make unauthorized external writes. Public-source requests should include only information needed to retrieve market data or news.
 
+This skill does not answer non-financial questions, make requests to perform trades, speculative investment advice, or perform actions that require detailed legal, accounting, or personalized financial guidance.
+
 ## How to Read It in the Handbook
 
 Treat this package as a Practitioner example of a local stock-data workflow:

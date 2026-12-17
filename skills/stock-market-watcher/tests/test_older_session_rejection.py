@@ -176,6 +176,43 @@ class OlderSessionRejectionTests(unittest.TestCase):
             self.assertEqual(row[0], 155.0)
             self.assertEqual(row[1], "2024-01-11")
 
+    def test_zero_baseline_returns_no_percentage_alert(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project_dir = Path(directory)
+            database_path = watcher.initialize_project(project_dir, fixture_mode=False)
+            captured_at = datetime.now(timezone.utc).isoformat()
+
+            with watcher.closing(watcher.sqlite3.connect(database_path)) as connection, connection:
+                connection.execute(
+                    "INSERT INTO companies (name, ticker, created_at) VALUES (?, ?, ?)",
+                    ("Apple Inc.", "AAPL", captured_at),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO watched_symbols (
+                        company_id, added_at, active, baseline_price, baseline_session_date
+                    )
+                    VALUES (
+                        (SELECT company_id FROM companies WHERE ticker = ?),
+                        ?, 1, 0.0, ?
+                    )
+                    """,
+                    ("AAPL", captured_at, (date.today() - timedelta(days=1)).isoformat()),
+                )
+
+            quote = self._create_quote(date.today().isoformat(), 5.0)
+            with patch.object(watcher, "fetch_stock_history", return_value=quote):
+                result = watcher.check_watched_symbol(
+                    resolved={"ticker": "AAPL"},
+                    threshold_percent=3.0,
+                    database_path=database_path,
+                )
+
+            self.assertFalse(result["flag"])
+            self.assertIsNone(result["percent_change"])
+            self.assertEqual(result["net_change"], 5.0)
+            self.assertIn("baseline close is zero", result["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()
