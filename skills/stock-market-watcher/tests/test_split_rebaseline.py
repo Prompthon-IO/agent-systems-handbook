@@ -176,6 +176,15 @@ class SplitRebaselineTests(unittest.TestCase):
             quote2 = self._create_quote_with_split(
                 session_date="2024-01-16", price=82.5, split_dates=[]
             )
+            quote2["observations"].insert(
+                0,
+                {
+                    "exchange_session_date": "2024-01-15",
+                    "observed_at": "2024-01-15T20:00:00+00:00",
+                    "price": 75.0,
+                    "price_basis": "unadjusted",
+                },
+            )
             with patch.object(watcher, "fetch_stock_history", return_value=quote2):
                 result2 = watcher.check_watched_symbol(
                     resolved={"ticker": "AAPL"},
@@ -370,6 +379,74 @@ class SplitRebaselineTests(unittest.TestCase):
             self.assertFalse(result["flag"])
             self.assertTrue(result.get("coverage_error", False))
             self.assertIn("Cannot verify stock split history", result.get("reason", ""))
+
+    def test_short_stale_partial_coverage_is_coverage_error(self):
+        """A stale partial response must not turn a missing baseline interval into a move."""
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = watcher.initialize_project(Path(directory), fixture_mode=False)
+            baseline_date = "2024-09-03"
+
+            with watcher.closing(watcher.sqlite3.connect(database_path)) as connection, connection:
+                connection.execute(
+                    "INSERT INTO companies (name, ticker, created_at) VALUES (?, ?, ?)",
+                    ("Apple Inc.", "AAPL", datetime.now(timezone.utc).isoformat()),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO watched_symbols (company_id, added_at, baseline_price, baseline_session_date, active)
+                    VALUES ((SELECT company_id FROM companies WHERE ticker = ?), ?, ?, ?, 1)
+                    """,
+                    ("AAPL", datetime.now(timezone.utc).isoformat(), 100.0, baseline_date),
+                )
+
+            quote = {
+                "ticker": "AAPL",
+                "company": "Apple Inc.",
+                "currency": "USD",
+                "price_hint": 2,
+                "price_basis": "unadjusted",
+                "split_dates": [],
+                "corporate_actions_verified": True,
+                "source_name": "yahoo finance",
+                "source_url": "https://query1.finance.yahoo.com",
+                "observations": [
+                    {
+                        "exchange_session_date": "2024-09-16",
+                        "observed_at": "2024-09-16T20:00:00+00:00",
+                        "price": 50.0,
+                        "price_basis": "unadjusted",
+                    },
+                    {
+                        "exchange_session_date": "2024-09-20",
+                        "observed_at": "2024-09-20T20:00:00+00:00",
+                        "price": 55.0,
+                        "price_basis": "unadjusted",
+                    },
+                ],
+            }
+
+            with patch.object(watcher, "fetch_stock_history", return_value=quote):
+                result = watcher.check_watched_symbol(
+                    resolved={"ticker": "AAPL"},
+                    threshold_percent=2.0,
+                    database_path=database_path,
+                )
+
+            self.assertFalse(result["flag"])
+            self.assertTrue(result["coverage_error"])
+            self.assertIsNone(result["net_change"])
+            self.assertIsNone(result["percent_change"])
+
+            with watcher.closing(watcher.sqlite3.connect(database_path)) as connection:
+                baseline = connection.execute(
+                    """
+                    SELECT baseline_price, baseline_session_date
+                    FROM watched_symbols
+                    WHERE company_id = (SELECT company_id FROM companies WHERE ticker = ?)
+                    """,
+                    ("AAPL",),
+                ).fetchone()
+            self.assertEqual(baseline, (100.0, baseline_date))
 
     def test_split_outside_31_day_fetch_with_no_cached_record_rebaselines(self):
         """An uncached split discovered across the full interval must not alert."""

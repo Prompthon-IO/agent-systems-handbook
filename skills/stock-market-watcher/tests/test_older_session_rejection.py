@@ -146,6 +146,15 @@ class OlderSessionRejectionTests(unittest.TestCase):
 
             # Mock fetch_stock_history to return a newer session with significant change
             newer_quote = self._create_quote("2024-01-11", 155.0)
+            newer_quote["observations"].insert(
+                0,
+                {
+                    "exchange_session_date": "2024-01-10",
+                    "observed_at": "2024-01-10T20:00:00+00:00",
+                    "price": 150.0,
+                    "price_basis": "unadjusted",
+                },
+            )
 
             with patch.object(
                 watcher, "fetch_stock_history", return_value=newer_quote

@@ -659,15 +659,13 @@ def comparison_is_valid_with_history(
     coverage_verified = True
     observations = sorted(quote.get("observations", []), key=observation_session_date)
     split_in_interval = bool(split_dates_in_interval)
+    if not observations:
+        coverage_verified = False
     if quote.get("corporate_actions_verified") is False and not split_in_interval:
         coverage_verified = False
     if observations:
         fetch_start = date.fromisoformat(observation_session_date(observations[0]))
-        interval_days = (end - start).days
-        interval_is_current = end >= date.today() - timedelta(days=31)
-        if fetch_start > start and not split_in_interval and (
-            interval_days > 31 or interval_is_current
-        ):
+        if fetch_start > start and not split_in_interval:
             coverage_verified = False
     
     return (is_valid, coverage_verified)
