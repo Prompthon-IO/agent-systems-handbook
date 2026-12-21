@@ -490,9 +490,13 @@ def fetch_stock_history(brand: str, start_date: date, end_date: date,
         quote["corporate_actions_verified"] = True
         return quote
     
-    period1 = int(datetime.combine(start_date, time.min, timezone.utc).timestamp())
+    # We learn the exchange timezone from the response. Pad the UTC request
+    # so sessions on either boundary are not lost, then filter in exchange time.
+    period1 = int(
+        datetime.combine(start_date - timedelta(days=1), time.min, timezone.utc).timestamp()
+    )
     period2 = int(
-        datetime.combine(end_date + timedelta(days=1), time.min, timezone.utc).timestamp()
+        datetime.combine(end_date + timedelta(days=2), time.min, timezone.utc).timestamp()
     )
     chart_url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?" + urlencode(
         {"period1": period1, "period2": period2, "interval": "1d", "events": "splits"}
@@ -546,6 +550,8 @@ def fetch_stock_history(brand: str, start_date: date, end_date: date,
         if not isinstance(price, (int, float)):
             continue
         session_date = datetime.fromtimestamp(timestamp, exchange_timezone).date()
+        if not start_date <= session_date <= end_date:
+            continue
         if regular_session_open and session_date == current_period_date:
             continue
         observations.append(
@@ -569,7 +575,11 @@ def fetch_stock_history(brand: str, start_date: date, end_date: date,
         "exchange": metadata.get("fullExchangeName") or metadata.get("exchange") or timezone_name,
         "price_hint": metadata.get("priceHint", 2),
         "price_basis": "unadjusted",
-        "split_dates": extract_split_dates(results[0]),
+        "split_dates": [
+            session_date.isoformat()
+            for session_date in extract_split_dates(results[0], exchange_timezone)
+            if start_date <= session_date <= end_date
+        ],
         "observations": observations,
         "source_name": "yahoo finance",
         "source_url": chart_url,
@@ -578,15 +588,15 @@ def fetch_stock_history(brand: str, start_date: date, end_date: date,
     }
 
 
-def extract_split_dates(chart_result: dict) -> list[str]:
-    """Return split event dates from a Yahoo chart result."""
+def extract_split_dates(chart_result: dict, exchange_timezone: ZoneInfo) -> list[date]:
+    """Put split events on the same exchange-local date axis as daily closes."""
     events = chart_result.get("events") or {}
     splits = events.get("splits") or {}
     dates = []
     for value in splits.values() if isinstance(splits, dict) else []:
         timestamp = value.get("date") if isinstance(value, dict) else None
         if isinstance(timestamp, (int, float)):
-            dates.append(datetime.fromtimestamp(timestamp, timezone.utc).date().isoformat())
+            dates.append(datetime.fromtimestamp(timestamp, exchange_timezone).date())
     return sorted(set(dates))
 
 

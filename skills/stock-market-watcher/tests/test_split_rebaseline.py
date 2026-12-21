@@ -12,6 +12,37 @@ from scripts import stock_watcher as watcher
 class SplitRebaselineTests(unittest.TestCase):
     """Verify that splits trigger rebaseline and that expired splits allow new comparisons."""
 
+    def test_chart_uses_exchange_dates_for_prices_and_splits(self):
+        """An exchange session may start on the preceding UTC date."""
+        from urllib.parse import parse_qs, urlparse
+
+        stamps = [
+            int(datetime(2024, 1, day, 23, tzinfo=timezone.utc).timestamp())
+            for day in (9, 10, 11, 12)
+        ]
+        response = {"chart": {"result": [{
+            "meta": {"currency": "AUD", "exchangeTimezoneName": "Australia/Sydney"},
+            "timestamp": stamps,
+            "indicators": {"quote": [{"close": [120.0, 120.0, 60.0, 60.0]}]},
+            "events": {"splits": {
+                str(stamps[0]): {"date": stamps[0]},
+                str(stamps[2]): {"date": stamps[2]},
+            }},
+        }]}}
+        with patch.object(watcher, "fetch_json", return_value=response) as fetch:
+            quote = watcher.fetch_stock_history(
+                "Example", date(2024, 1, 11), date(2024, 1, 12),
+                resolved={"ticker": "EXAMPLE.AX"},
+            )
+
+        first, last = quote["observations"]
+        self.assertEqual(first["exchange_session_date"], "2024-01-11")
+        self.assertEqual(last["exchange_session_date"], "2024-01-12")
+        self.assertEqual(quote["split_dates"], ["2024-01-12"])
+        self.assertFalse(watcher.comparison_is_valid(quote, first, last))
+        period1 = parse_qs(urlparse(fetch.call_args.args[0]).query)["period1"][0]
+        self.assertLessEqual(int(period1), stamps[1])
+
     def _create_quote_with_split(
         self, session_date: str, price: float, split_dates: list[str] = None
     ) -> dict:
