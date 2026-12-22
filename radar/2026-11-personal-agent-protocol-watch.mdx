@@ -1,0 +1,210 @@
+---
+title: November 2026 Personal Agent Protocol Watch
+owner: Prompthon IO
+updated: 2026-12-04
+time_scope: 2026-10 to 2026-11
+status: draft
+---
+
+import SupportCTA from "/snippets/support-cta.mdx";
+
+<SupportCTA />
+
+## Summary
+
+Between October 6 and November 14, 2026, Sierra and Meta took the Personal
+Agent Protocol ("Poppy") from announcement to a published 1.0 specification.
+Poppy is an Apache-2.0 open standard for how a person's own agent signs in to,
+browses, calls the APIs of, or talks to the agent of a business on that
+person's behalf.
+
+For handbook readers, the useful takeaway is that "agent acts for a person at a
+business" is becoming its own interoperability layer. It sits beside MCP and
+A2A rather than replacing either one. This note covers the period from the
+announcement through the 1.0 release. Facts were checked against the
+published sources between 2026-12-02 and 2026-12-04.
+
+## Why It Matters
+
+Today, a consumer agent that acts on a person's account usually does one of
+two things: it drives a website as if it were the person, or it asks the
+person for their password. Both approaches blur who is acting and what they
+are allowed to do. Poppy 1.0 makes these boundaries explicit:
+
+- **Discovery.** A company publishes `/.well-known/poppy.json`. That file tells
+  an agent which channels the company supports: its website, its APIs, or its
+  own agent.
+- **Agent identity.** An agent identifies itself with an HTTPS `client_id`
+  backed by its own keys and signs every request with a `Poppy-Session`
+  header, whether the user is signed in or not.
+- **Account access.** Signed-in access uses standard OAuth with scopes that
+  each company defines. The company also publishes hints saying whether a
+  scope's actions change anything and whether they touch personal data.
+
+This note connects to these durable handbook topics:
+
+- [protocols and interoperability](/systems/protocols-and-interoperability),
+  because Poppy adds a person-to-business layer on top of MCP and OpenAPI
+- [April 2026 Interoperability Watch](/radar/2026-04-interoperability-watch),
+  because that note tracks the separate A2A, A2UI, and MCP layers
+- [June 2026 Agentic Resource Discovery Watch](/radar/2026-06-agentic-resource-discovery-watch),
+  because `poppy.json` is another discovery-before-execution surface
+- [May 2026 Agentic Shopping Assistant Watch](/radar/2026-05-agentic-shopping-assistant-watch),
+  because Poppy approaches the same shopping flows from the business side
+- [April 2026 Local Agent Watch](/radar/2026-04-local-agent-watch), because
+  1.0's identity and browser rules are a poor fit for local agents that have
+  no backend
+
+## How Poppy Relates To MCP And A2A
+
+| | MCP | A2A | Poppy |
+| --- | --- | --- | --- |
+| Main question | How does an agent call a tool or data source? | How do two agents exchange tasks and messages? | How does a person's agent act at a business on that person's behalf? |
+| Who is on each side | An agent and a tool server | Two agents, often from different vendors | A person's agent and a company (site, APIs, or company agent) |
+| Identity and consent | MCP defines OAuth for reaching a server | Agents identify themselves to each other | The agent has its own identity, the user approves company-defined scopes, and the company can see an agent is acting |
+
+**Where Poppy builds on MCP.** Poppy does not replace MCP. A company can list
+a remote MCP server as one of its APIs in `poppy.json` (Streamable HTTP, MCP
+2025-06-18 or later). Poppy then adds what MCP leaves to the deployment: the
+agent's `Poppy-Session` header on every call, the company's OAuth issuer, and
+the scopes the user approved. Poppy sessions are independent of MCP's own
+transport lifecycle. OpenAPI APIs are treated the same way.
+
+**Where Poppy differs from A2A.** The 1.0 spec does not reference A2A.
+Instead, when a company exposes its own agent, Poppy defines its own
+conversation protocol (type `poppy`): JSON over HTTPS, with routes to start a
+conversation, send messages, read events, and hand off to a person. This
+overlaps in purpose with A2A but is a separate design. It is built around one
+person's session and sign-in state rather than general agent-to-agent tasks.
+
+**What Poppy builds on more generally.** The site lists OAuth, JWTs, HTTPS,
+OpenAPI, and MCP. Checkout runs through a Universal Commerce Protocol (UCP)
+extension instead of being defined in Poppy itself.
+
+## Example: The Authorization Boundary
+
+This walkthrough uses the three scopes from the 1.0 spec's sample `poppy.json`
+for an online store. The scope names and hints come from the spec. The
+shopper's steps are an illustration, not a real deployment.
+
+| Company scope | Changes | Personal data | Example actions |
+| --- | --- | --- | --- |
+| `orders:read` | `none` | yes | See order history and delivery status |
+| `addresses` | `reversible` | yes | Edit a saved delivery address |
+| `orders:write` | `irreversible` | yes | Cancel an order |
+
+1. **Signed out, nothing granted.** The shopper asks their agent whether a
+   jacket is in stock. The agent can browse as an ordinary signed-out visitor,
+   call the store's APIs with only its session header (if the store allows
+   it), or ask the store's agent general questions. Signed-out access needs no
+   OAuth server.
+2. **The user grants two scopes.** To track a delivery, the agent sends the
+   shopper through the store's sign-in. The consent page must list every scope
+   being granted. The shopper approves `orders:read` and `addresses` only. The
+   store must not grant more than the agent requested, though it may grant
+   less.
+3. **Inside that scope.** The agent can check order status and change the
+   saved delivery address. The address change is marked "reversible," so a
+   mistake can be undone.
+4. **Outside that scope.** The shopper asks the agent to cancel an order. The
+   store rejects the call with `403 insufficient_scope` and names the scopes it
+   needs (`orders:read orders:write`). The agent cannot widen its own access
+   by refreshing its token. The shopper must sign in again, and the agent
+   requests every scope it still needs, not just the missing one. The consent
+   page shows the shopper that `orders:write` covers an irreversible action.
+5. **Approval of exact terms.** With the optional Operations extension, the
+   store can also hold the cancellation until it receives approval of the
+   exact terms (which order, what refund). The approval may come from the user
+   or from the agent acting on an earlier user instruction.
+
+The limit to note: the store cannot see the agent's interface. The spec says
+the company relies on the agent's word for how an approval was given, even
+when it accepts only user approvals. Cryptographically signed approvals are on
+the roadmap, not in 1.0.
+
+## Status: Published, Draft, Or Still Open
+
+| Item | Status | Date | Source |
+| --- | --- | --- | --- |
+| Announcement with launch partners | Announced | 2026-10-06 | [Sierra announcement](https://sierra.ai/blog/introducing-personal-agent-protocol) |
+| First public draft (0.1) | Published draft | 2026-10-09 | [Sierra draft post](https://sierra.ai/blog/poppy), [changelog archive](https://personalagentprotocol.org/docs/changelog/archive) |
+| Drafts 0.2 and 0.3 (0.3 added company-defined scopes and scope hints) | Published drafts | 2026-10-24, 2026-11-04 | [Changelog](https://personalagentprotocol.org/docs/changelog) |
+| 0.4, the 1.0 release candidate | Published | 2026-11-10 | [Changelog](https://personalagentprotocol.org/docs/changelog) |
+| **1.0 spec**: discovery, sign-in, sessions, scopes, APIs (OpenAPI and MCP), company-agent conversations | **Published** | 2026-11-14 | [1.0 spec](https://personalagentprotocol.org/docs/1.0/spec) |
+| 1.0 extensions: Browser Control, Disclosures, Links, Operations, UCP | Published as 1.0 extensions | 2026-11-14 | [Extensions](https://personalagentprotocol.org/docs/1.0/extensions) |
+| Mediated Sign-In (agent uses the user's credentials) | Transitional, planned removal | Removal planned 2027-03-17 | [Extensions](https://personalagentprotocol.org/docs/1.0/extensions), [changelog](https://personalagentprotocol.org/docs/changelog) |
+| Draft 1.1: User ID replacement, operator signatures at sign-in, `offline_access` | In progress, may change | Not dated | [Changelog](https://personalagentprotocol.org/docs/changelog) |
+| Signed approvals and spending mandates; how payment works with Operations | Roadmap, open | — | [Introduction: Roadmap](https://personalagentprotocol.org/docs/introduction) |
+| Push notifications, attachments, sign-in through an identity provider | Roadmap, not started | — | [Introduction: Roadmap](https://personalagentprotocol.org/docs/introduction) |
+| Acting in the user's own signed-in browser; browser-extension agents | Roadmap, open | — | [Introduction: Roadmap](https://personalagentprotocol.org/docs/introduction) |
+| Reference implementation | Promised, not found | Promised 2026-10-09 | The [spec repo](https://github.com/personal-agent-protocol/personal-agent-protocol) holds a company-side kit (JSON Schemas and a validator) only |
+| Partner deployments, such as live `poppy.json` files on partner domains | Not verified | — | Partner lists are vendor statements |
+
+## Evidence And Sources
+
+- [Introducing Personal Agent Protocol](https://sierra.ai/blog/introducing-personal-agent-protocol):
+  Sierra's October 6, 2026 announcement, which says Meta and Sierra are
+  developing the standard with partners including Genesys, Shopify, Stripe,
+  and Walmart.
+- [Sharing a draft of Personal Agent Protocol](https://sierra.ai/blog/poppy):
+  Sierra's October 9, 2026 post, which shares the first draft and adds more
+  design partners.
+- [Personal Agent Protocol 1.0 specification](https://personalagentprotocol.org/docs/1.0/spec):
+  the source for discovery, sessions, scopes and scope hints, the
+  `insufficient_scope` behavior, the MCP API type, and company-agent
+  conversations.
+- [Operations extension](https://personalagentprotocol.org/docs/1.0/extensions/operations):
+  the source for approval of exact terms and for the company relying on the
+  agent's statement.
+- [Changelog](https://personalagentprotocol.org/docs/changelog) and
+  [archive](https://personalagentprotocol.org/docs/changelog/archive): version
+  dates from 0.1 through 1.0, plus the in-progress 1.1 draft.
+- [Introduction and roadmap](https://personalagentprotocol.org/docs/introduction):
+  the protocols Poppy builds on and the not-started and open roadmap items.
+- [personal-agent-protocol/personal-agent-protocol](https://github.com/personal-agent-protocol/personal-agent-protocol):
+  the public spec source and company implementation kit.
+- [Coracle issue #19](https://github.com/mshafir/coracle/issues/19): a
+  November 25, 2026 builder assessment that leaves Poppy out of a v1 product.
+  It cites the public-identity requirement, the browser rules, and the
+  project's maturity as reasons.
+
+## Signals To Watch
+
+- Whether Sierra publishes the reference implementation it promised in
+  October.
+- Whether governance moves to a neutral body. Today there is no foundation and
+  no named editors. The Linux Foundation's Agentic AI Foundation already hosts
+  MCP and A2A.
+- Whether Poppy's company-agent conversations converge with A2A or stay a
+  separate design.
+- Whether signed approvals ship, so that a company can verify approval instead
+  of trusting the agent's word.
+- How payments settle beyond the UCP extension.
+- Whether self-hosted and local agents get a supported path that does not
+  need a public HTTPS identity.
+- Whether live `poppy.json` files appear on partner domains. That would be
+  stronger evidence of adoption than the partner lists.
+
+## Editorial Take
+
+This belongs in `radar/` for now because the spec moved from announcement to
+1.0 in about five weeks, and its governance, payments, and reference
+implementation are still open.
+
+The durable handbook lesson is narrower. When an agent acts for a person at a
+business, reviewers should ask three separate questions:
+
+1. how the agent discovers what the business supports
+2. how the agent proves who it is, apart from the person it acts for
+3. which scopes the person approved, which of them are irreversible, and who
+   can prove an approval was given
+
+That framing holds even if Poppy itself does not become the winning standard.
+
+## Update Log
+
+- 2026-12-04: Added the MCP and A2A comparison, a worked authorization
+  example, and a status table separating published, draft, and roadmap items,
+  following issue review.
+- 2026-12-02: Added a radar note on the Personal Agent Protocol, from the
+  October announcement through the November 1.0 specification.
