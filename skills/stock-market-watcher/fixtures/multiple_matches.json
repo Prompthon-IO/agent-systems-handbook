@@ -1,0 +1,39 @@
+{
+  "as_of": "2024-01-12",
+  "symbols": {
+    "AAPL": {
+      "brand": "Apple",
+      "company": "Apple Inc.",
+      "ticker": "AAPL",
+      "currency": "USD",
+      "split_dates": [],
+      "observations": [
+        {"session_date": "2024-01-10", "price": 100.00},
+        {"session_date": "2024-01-11", "price": 102.00},
+        {"session_date": "2024-01-12", "price": 104.00}
+      ]
+    },
+    "APPN": {
+      "brand": "Apple",
+      "company": "Appian Corp.",
+      "ticker": "APPN",
+      "currency": "USD",
+      "split_dates": [],
+      "observations": [
+        {"session_date": "2024-01-10", "price": 50.00},
+        {"session_date": "2024-01-11", "price": 51.00},
+        {"session_date": "2024-01-12", "price": 52.00}
+      ]
+    },
+    "MSFT": {
+      "brand": "Microsoft",
+      "company": "Microsoft Corporation",
+      "ticker": "MSFT",
+      "currency": "USD",
+      "split_dates": [],
+      "observations": [
+        {"session_date": "2024-01-12", "price": 103.00}
+      ]
+    }
+  }
+}
